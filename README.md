@@ -97,12 +97,14 @@ canvas-archive/
 ## How it works
 
 1. **Auth** (`auth.py`): a Playwright Chromium context drives the IdP login, the
-   user completes SSO + MFA in the window, and the `canvas_session` cookie is
-   harvested, verified against `/api/v1/users/self`, and persisted to
-   `~/.config/canvas-downloader/credentials.json` (file mode `0600`). The SSO
+   user completes SSO + MFA in the window, and the Canvas session cookie
+   (`canvas_session` on hosted Canvas, `_normandy_session` on many self-hosted
+   instances) is harvested, verified against `/api/v1/users/self`, and persisted
+   to `~/.config/canvas-downloader/credentials.json` (file mode `0600`). The SSO
    password is never stored.
-2. **Client** (`client.py`): a `canvasapi` `Requester` subclass injects the
-   cookies so data calls authenticate like a browser.
+2. **Client** (`client.py`): a `canvasapi` `Requester` subclass disables the
+   bearer-token header and injects the cookies, so data calls authenticate like
+   a browser on custom and hosted Canvas hosts alike.
 3. **Engine** (`courses.py`): parallel downloads with 429 backoff, atomic
    `.part` → `os.replace` writes, per-request timeouts, and honest skips for
    files you may not be permitted to read.
@@ -110,7 +112,10 @@ canvas-archive/
 ## Security
 
 - Only Canvas **session cookies** are stored, never your SSO password.
-- Cookies are scoped to `*.instructure.com` and only ever sent to the Canvas host.
+- Cookies are scoped to the exact host in `canvas_host` and only sent there;
+  identity-provider and third-party cookies are not harvested.
+- Stored credentials are bound to that host: changing `canvas_host` requires a
+  fresh `login` rather than silently sending the old cookie to a new host.
 - The credential file is created with restrictive permissions (`0600`).
 
 ## Notes / limitations

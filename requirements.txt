@@ -1,7 +1,7 @@
 # Canvas Downloader (Linux) - Python dependencies
 # Install with:  pip install -r requirements.txt
 
-canvasapi>=2.25.0     # Python wrapper for the Canvas LMS REST API
+canvasapi>=3.6.0,<4  # Python wrapper for the Canvas LMS REST API
 requests>=2.32.0      # HTTP client + session/cookie handling
 playwright>=1.48.0    # Headless Chromium for SSO + MFA login
 

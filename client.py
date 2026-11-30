@@ -29,42 +29,76 @@ class CookieRequester(Requester):
     """
     A ``Requester`` that authenticates with session cookies instead of a token.
 
-    It forwards to the base ``Requester`` implementation but syncs the harvested
-    Canvas cookies onto the underlying ``requests`` session before each call.
+    canvasapi adds ``Authorization: Bearer <token>`` to every request by
+    default. Canvas validates that header before it looks at session cookies,
+    so an arbitrary token makes every API call fail with 401. This subclass
+    disables the auth header and uses a cookie-bearing ``requests.Session``.
     """
 
-    def __init__(self, base_url: str, access_token: str, cookies: Optional[Dict[str, str]] = None):
-        super().__init__(base_url, access_token)
+    def __init__(self, base_url: str, cookies: Optional[Dict[str, str]] = None,
+                 connect_timeout: float = 15.0, read_timeout: float = 60.0):
+        super().__init__(base_url, "")
         self._cookies = dict(cookies or {})
+        self._timeout = (connect_timeout, read_timeout)
+        # build_session scopes the cookies to this Canvas host (custom domains
+        # included) instead of the old hard-coded .instructure.com domain.
+        self._session = build_session(base_url, self._cookies)
 
-    def _sync_cookies(self) -> None:
-        """Re-apply the harvested cookies onto the request session."""
-        self._session.cookies.clear()
-        for name, value in self._cookies.items():
-            self._session.cookies.set(name, value, domain=".instructure.com", path="/")
+    def request(self, method, endpoint=None, headers=None, use_auth=False,
+                _url=None, _kwargs=None, json=False, **kwargs):
+        # Never send a bearer token: this client only has a session cookie.
+        return super().request(
+            method,
+            endpoint=endpoint,
+            headers=headers,
+            use_auth=False,
+            _url=_url,
+            _kwargs=_kwargs,
+            json=json,
+            **kwargs,
+        )
 
-    # Override each low-level verb so cookies are synced before delegating to the
-    # base implementation. Explicit signatures keep compatibility across
-    # canvasapi versions (the base ``Requester`` defines exactly these).
+    # The stock low-level helpers do not forward a timeout to requests, so the
+    # configured API timeouts would otherwise be ignored. These signatures match
+    # the base ``Requester`` for canvasapi 3.x.
     def _get_request(self, url, headers, params=None, **kwargs):
-        self._sync_cookies()
-        return super()._get_request(url, headers, params=params, **kwargs)
+        return self._session.get(
+            url, headers=headers, params=params, timeout=self._timeout
+        )
 
     def _post_request(self, url, headers, data=None, json=None):
-        self._sync_cookies()
-        return super()._post_request(url, headers, data=data, json=json)
+        if json:
+            return self._session.post(
+                url, headers=headers, params=data, json=json, timeout=self._timeout
+            )
+
+        files = None
+        for field, value in data:
+            if field == "file":
+                if isinstance(value, dict) or value is None:
+                    files = value
+                else:
+                    files = {"file": value}
+                break
+        data[:] = [item for item in data if item[0] != "file"]
+        return self._session.post(
+            url, headers=headers, data=data, files=files, timeout=self._timeout
+        )
 
     def _put_request(self, url, headers, data=None, **kwargs):
-        self._sync_cookies()
-        return super()._put_request(url, headers, data=data, **kwargs)
+        return self._session.put(
+            url, headers=headers, data=data, timeout=self._timeout
+        )
 
     def _patch_request(self, url, headers, data=None, **kwargs):
-        self._sync_cookies()
-        return super()._patch_request(url, headers, data=data, **kwargs)
+        return self._session.patch(
+            url, headers=headers, data=data, timeout=self._timeout
+        )
 
     def _delete_request(self, url, headers, data=None, **kwargs):
-        self._sync_cookies()
-        return super()._delete_request(url, headers, data=data, **kwargs)
+        return self._session.delete(
+            url, headers=headers, data=data, timeout=self._timeout
+        )
 
 
 class CanvasClient:
@@ -82,11 +116,16 @@ class CanvasClient:
         self.read_timeout = read_timeout
 
         # Authenticated data layer (canvasapi), cookie-backed.
-        # canvasapi 3.6+ creates its own Requester internally, so we build the
-        # Canvas normally and then swap in our cookie-authenticating requester.
+        # canvasapi creates its own Requester internally, so we build the Canvas
+        # normally and then swap in our cookie-authenticating requester.
         # ``self.__requester`` is name-mangled to ``_Canvas__requester``.
-        canvas = Canvas(self.host, "cookie")
-        canvas._Canvas__requester = CookieRequester(self.host, "cookie", cookies=cookies)
+        canvas = Canvas(self.host, "")
+        canvas._Canvas__requester = CookieRequester(
+            self.host,
+            cookies=cookies,
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+        )
         self.canvas = canvas
 
         # Download layer: a requests session pre-populated with Canvas cookies.
@@ -113,9 +152,15 @@ class CanvasClient:
         full = []
         for summary_course in summary:
             try:
-                full.append(self.canvas.get_course(summary_course.id))
+                detail = self.canvas.get_course(summary_course.id)
+                # Record that the syllabus field was actually loaded. Without
+                # this marker a transient detail-fetch failure is indistinguishable
+                # from a course that genuinely has no syllabus.
+                setattr(detail, "_syllabus_loaded", True)
+                full.append(detail)
             except Exception:  # noqa: BLE001
                 # Fall back to the summary object if the detail fetch fails.
+                setattr(summary_course, "_syllabus_loaded", False)
                 full.append(summary_course)
         return full
 

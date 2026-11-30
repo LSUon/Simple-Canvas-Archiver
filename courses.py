@@ -35,6 +35,7 @@ import requests
 # --------------------------------------------------------------------------- #
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_UNSAFE_SEPARATORS = re.compile(r"[/\\]")
 _TRAILING_SPACE = re.compile(r" +$")
 _TRAILING_DOTS = re.compile(r"\.{2,}$")
 _LEADING_DOTS = re.compile(r"^\.{2,}")
@@ -42,11 +43,18 @@ _LEADING_DOTS = re.compile(r"^\.{2,}")
 
 def safe_name(name: str) -> str:
     """Sanitize a single path component so it can't escape or break."""
+    name = str(name)
     name = _CONTROL_CHARS.sub("_", name)
+    # Canvas names are untrusted: a file name or page title of "../../etc/x"
+    # must not become a path. Flatten separators before joining components.
+    name = _UNSAFE_SEPARATORS.sub("_", name)
     name = _LEADING_DOTS.sub("", name)   # strip leading ".."
     name = _TRAILING_DOTS.sub("", name)  # strip trailing ".."
     name = _TRAILING_SPACE.sub("", name)
-    return name.strip() or "unnamed"
+    name = name.strip()
+    if name in ("", ".", ".."):
+        return "unnamed"
+    return name
 
 
 def safe_path(canvas_path: str) -> str:
@@ -75,12 +83,13 @@ def _backoff_after(retry_after: Optional[str], base: float, max_delay: float) ->
 
 
 def _stream_file(session: requests.Session, url: str, dest: Path,
-                 get_config: Callable[[], dict], max_attempts: int = 5) -> None:
+                 get_config: Callable[[], dict], max_attempts: int = 5) -> bool:
     """
     Stream a single file to ``dest`` atomically, honoring rate limits.
 
-    Raises ``requests.RequestException`` on unrecoverable errors; the caller
-    decides how to translate those into skips/notes.
+    Returns ``True`` when the file was written and ``False`` when Canvas
+    refused it (403/404) and a ``.skip`` note was written instead. Raises on
+    unrecoverable errors so the caller can count a failure.
     """
     cfg = get_config()
     timeout = (cfg.get("connect_timeout", 15.0), cfg.get("read_timeout", 60.0))
@@ -106,17 +115,17 @@ def _stream_file(session: requests.Session, url: str, dest: Path,
                         if chunk:
                             fh.write(chunk)
                 os.replace(tmp, dest)
-                return
+                return True
         except requests.HTTPError as exc:
             # 403/404 that are not 429 -> skip with an honest note.
             if exc.response is not None and exc.response.status_code in (403, 404):
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                note = dest.with_suffix(".skip")
+                note = dest.with_suffix(dest.suffix + ".skip")
                 note.write_text(
                     f"# Skipped: {exc.response.status_code} for {url}\n",
                     encoding="utf-8",
                 )
-                return
+                return False
             # Transient -> back off and retry (up to max_attempts).
             delay = _backoff_after(None, delay, max_delay)
             time.sleep(delay)
@@ -144,7 +153,7 @@ def _fetch_text(session: requests.Session, url: str,
 
 def _write_text_atomic(dest: Path, text: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".part")
+    tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, dest)
 
@@ -163,19 +172,29 @@ def download_course(course, session: requests.Session, host: str,
 
     downloaded = 0
     skipped = 0
+    failed = 0
     pages = 0
 
     # --- Syllabus ------------------------------------------------------- #
     if flags.get("download_syllabus"):
+        loaded = getattr(course, "_syllabus_loaded", True)
         syllabus = getattr(course, "syllabus", None) or getattr(course, "syllabus_body", None)
         if syllabus:
             _write_text_atomic(course_dir / "Syllabus.txt", html.unescape(syllabus))
-        else:
+        elif loaded:
             _write_text_atomic(course_dir / "Syllabus.txt", "# No syllabus\n")
+        # else: the detail fetch failed, so leave any previously archived
+        # Syllabus.txt alone instead of overwriting it with a placeholder.
 
     # --- Files ---------------------------------------------------------- #
     if flags.get("download_files"):
-        files = _iter_all(course.get_files)
+        try:
+            files = _iter_all(course.get_files)
+        except Exception as exc:  # noqa: BLE001 - report incomplete archive
+            failed += 1
+            files = []
+            print(f"[courses] could not list files for {course_name}: {exc}")
+
         with ThreadPoolExecutor(max_workers=min(get_config().get("concurrency", 5), 15)) as pool:
             futures = []
             for f in files:
@@ -191,23 +210,26 @@ def download_course(course, session: requests.Session, host: str,
                 rel = os.path.join(folder, leaf) if folder else leaf
                 dest = course_dir / rel
                 url = host.rstrip("/") + download_url if download_url.startswith("/") else download_url
-                futures.append(pool.submit(_stream_file, session, url, dest, get_config))
+                futures.append((pool.submit(_stream_file, session, url, dest, get_config), url))
 
-            for fut in futures:
+            for fut, file_url in futures:
                 try:
-                    fut.result()
-                    downloaded += 1
-                except requests.RequestException:
-                    skipped += 1
+                    if fut.result():
+                        downloaded += 1
+                    else:
+                        skipped += 1
                 except Exception as exc:  # noqa: BLE001 - log and continue
-                    print(f"[courses] error downloading {url}: {exc}")
+                    failed += 1
+                    print(f"[courses] error downloading {file_url}: {exc}")
 
     # --- Pages ---------------------------------------------------------- #
     if flags.get("download_pages"):
         try:
-            page_list = course.get_pages()
-        except Exception:  # noqa: BLE001
+            page_list = list(course.get_pages())
+        except Exception as exc:  # noqa: BLE001 - report incomplete archive
+            failed += 1
             page_list = []
+            print(f"[courses] could not list pages for {course_name}: {exc}")
         course_id = getattr(course, "id", "")
         with ThreadPoolExecutor(max_workers=min(get_config().get("concurrency", 5), 15)) as pool:
             futures = []
@@ -219,24 +241,26 @@ def download_course(course, session: requests.Session, host: str,
                 # raw wiki HTML for the page slug.
                 body = getattr(page, "body", None)
                 if body:
-                    futures.append(pool.submit(_write_text_atomic, dest, body))
+                    futures.append((pool.submit(_write_text_atomic, dest, body), title))
                 else:
                     slug = getattr(page, "url", "")
                     raw_url = f"{host}/courses/{course_id}/wiki/raw/{slug}" if slug else ""
                     fetched = _fetch_text(session, raw_url, get_config)
                     fallback = f"# {title}\n\n" + (fetched or "") if fetched else "# page unavailable\n"
-                    futures.append(pool.submit(_write_text_atomic, dest, fallback))
-            for fut in futures:
+                    futures.append((pool.submit(_write_text_atomic, dest, fallback), title))
+            for fut, title in futures:
                 try:
                     fut.result()
                     pages += 1
-                except Exception:  # noqa: BLE001
-                    skipped += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    print(f"[courses] error writing page {title!r}: {exc}")
 
     return {
         "course": course_name,
         "files": downloaded,
         "skipped": skipped,
+        "failed": failed,
         "pages": pages,
     }
 
@@ -249,12 +273,10 @@ def _iter_all(get_collection: Callable[[], list]) -> list:
     """
     Fetch and flatten the list returned by a ``get_*`` callable (e.g.
     ``course.get_files``). canvasapi already paginates internally, so this just
-    materializes the result defensively.
+    materializes the result. Errors propagate so the caller can report an
+    incomplete archive instead of silently claiming the course is empty.
     """
-    try:
-        return list(get_collection())
-    except Exception:  # noqa: BLE001
-        return []
+    return list(get_collection())
 
 
 def get_name(course) -> str:

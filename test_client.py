@@ -20,13 +20,17 @@ from auth import build_session, verify_session
 
 class MockCanvas(http.server.BaseHTTPRequestHandler):
     log_file = None
+    seen_cookie_headers = []
+    seen_auth_headers = []
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
-        # Record the cookies the client sent so we can assert on them.
-        cookie_header = self.headers.get("Cookie", "")
+        # Record the cookies/auth headers the client sent so we can assert on
+        # them: this is the regression test for cookie-only authentication.
+        MockCanvas.seen_cookie_headers.append(self.headers.get("Cookie", ""))
+        MockCanvas.seen_auth_headers.append(self.headers.get("Authorization"))
         path = self.path
 
         if path.endswith("/api/v1/users/self"):
@@ -81,6 +85,15 @@ def main() -> int:
         (1002, "Calculus I", "MATH201"),
     ], courses
     print("PASS list_courses:", courses)
+
+    # Every API call must carry the session cookie and no bearer token. Canvas
+    # rejects an unknown Authorization header before it checks cookies.
+    assert MockCanvas.seen_cookie_headers, "no requests were recorded"
+    for header in MockCanvas.seen_cookie_headers:
+        assert "canvas_session=TEST_SESSION_VALUE" in header, header
+    for header in MockCanvas.seen_auth_headers:
+        assert header is None, f"unexpected Authorization header: {header}"
+    print("PASS cookie-only auth:", len(MockCanvas.seen_cookie_headers), "requests")
 
     server.shutdown()
     print("ALL TESTS PASSED")

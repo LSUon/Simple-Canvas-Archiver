@@ -25,8 +25,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from auth import (clear_credentials, load_credentials, persist_credentials,
-                  authenticate)
+from auth import (authenticate, clear_credentials, load_credentials,
+                  session_cookie)
 from courses import download_course
 
 
@@ -34,14 +34,50 @@ from courses import download_course
 # Config
 # --------------------------------------------------------------------------- #
 
-def load_config(base: Path) -> dict:
-    config_path = base / "config.json"
+def load_config(config_path: Path) -> Optional[dict]:
+    """Read and validate the JSON config, or return ``None`` after printing."""
     if not config_path.exists():
-        raise SystemExit(f"[config] {config_path} not found; copy config.json.example.")
+        print(f"[config] {config_path} not found; copy config.json.example.")
+        return None
     try:
-        return json.loads(config_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise SystemExit(f"[config] invalid config.json: {exc}")
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"[config] invalid {config_path}: {exc}")
+        return None
+    if not isinstance(raw, dict):
+        print(f"[config] {config_path} must contain a JSON object.")
+        return None
+    return raw
+
+
+def load_credentials_for(config: dict, command: str) -> Optional[dict]:
+    """Load credentials and ensure they belong to the configured Canvas host."""
+    creds = load_credentials()
+    if not creds:
+        print(f"[{command}] no usable stored credentials; run 'python downloader.py login' first.")
+        return None
+
+    expected = config["canvas_host"].rstrip("/")
+    stored = str(creds.get("canvas_host") or "").rstrip("/")
+    if not expected:
+        print(f"[{command}] canvas_host is not set in config.json.")
+        return None
+    if not stored or stored.lower() != expected.lower():
+        print(
+            f"[{command}] stored credentials are for {stored or 'an unknown host'}, "
+            f"not {expected}; run 'python downloader.py login' again."
+        )
+        return None
+    return creds
+
+
+def credentials_to_cookies(creds: dict) -> dict:
+    """Return the cookie store to inject into a CanvasClient."""
+    cookies = creds.get("all_cookies")
+    if isinstance(cookies, dict) and cookies:
+        return dict(cookies)
+    picked = session_cookie(creds)
+    return {picked[0]: picked[1]} if picked else {}
 
 
 def resolve_config(raw: dict) -> dict:
@@ -69,18 +105,21 @@ def resolve_config(raw: dict) -> dict:
 def cmd_list(config: dict) -> int:
     from client import CanvasClient
 
-    creds = load_credentials()
-    if not creds or not creds.get("canvas_session"):
-        print("[list] no stored credentials; run 'python downloader.py login' first.")
+    creds = load_credentials_for(config, "list")
+    if creds is None:
         return 1
 
     client = CanvasClient(
         config["canvas_host"],
-        {"canvas_session": creds.get("canvas_session", "")},
+        credentials_to_cookies(creds),
         config["connect_timeout"],
         config["read_timeout"],
     )
-    courses = client.list_courses()
+    try:
+        courses = client.list_courses()
+    except Exception as exc:  # noqa: BLE001 - surface API failures to the shell
+        print(f"[list] Canvas API request failed: {exc}")
+        return 1
     if not courses:
         print("[list] no enrolled courses found.")
         return 0
@@ -94,9 +133,8 @@ def cmd_list(config: dict) -> int:
 def cmd_download(config: dict) -> int:
     from client import CanvasClient
 
-    creds = load_credentials()
-    if not creds or not creds.get("canvas_session"):
-        print("[download] no stored credentials; run 'python downloader.py login' first.")
+    creds = load_credentials_for(config, "download")
+    if creds is None:
         return 1
 
     out_root = Path(config["output_dir"]).expanduser()
@@ -104,12 +142,16 @@ def cmd_download(config: dict) -> int:
 
     client = CanvasClient(
         config["canvas_host"],
-        {"canvas_session": creds.get("canvas_session", "")},
+        credentials_to_cookies(creds),
         config["connect_timeout"],
         config["read_timeout"],
     )
 
-    courses = client.get_courses_full()
+    try:
+        courses = client.get_courses_full()
+    except Exception as exc:  # noqa: BLE001 - surface API failures to the shell
+        print(f"[download] could not list courses: {exc}")
+        return 1
     if not courses:
         print("[download] no enrolled courses found.")
         return 0
@@ -122,7 +164,8 @@ def cmd_download(config: dict) -> int:
     }
     get_config = lambda: config  # noqa: E731
 
-    total_files = total_pages = total_skipped = 0
+    total_files = total_pages = total_skipped = total_failed = 0
+    failed_courses = 0
     for course in courses:
         try:
             summary = download_course(
@@ -131,14 +174,23 @@ def cmd_download(config: dict) -> int:
             total_files += summary["files"]
             total_pages += summary["pages"]
             total_skipped += summary["skipped"]
+            total_failed += summary["failed"]
             print(
                 f"  - {summary['course']}: "
-                f"{summary['files']} files, {summary['pages']} pages, {summary['skipped']} skipped"
+                f"{summary['files']} files, {summary['pages']} pages, "
+                f"{summary['skipped']} skipped, {summary['failed']} failed"
             )
         except Exception as exc:  # noqa: BLE001
+            failed_courses += 1
             print(f"[download] failed to course {getattr(course, 'id', '?')}: {exc}")
 
-    print(f"[download] complete: {total_files} files, {total_pages} pages, {total_skipped} skipped.")
+    print(
+        f"[download] complete: {total_files} files, {total_pages} pages, "
+        f"{total_skipped} skipped, {total_failed} failed."
+    )
+    if failed_courses or total_failed:
+        print(f"[download] {failed_courses} course(s) aborted; archive may be incomplete.")
+        return 1
     return 0
 
 
@@ -148,14 +200,17 @@ def cmd_login(config: dict) -> int:
         print("[login] canvas_host is not set in config.json.")
         return 1
     output_dir = str(config.get("output_dir", "~/canvas-archive"))
-    creds = authenticate(
-        host,
-        config.get("username"),
-        config["browser_headless"],
-        config["login_timeout"],
-        Path(output_dir).expanduser(),
-    )
-    persist_credentials(creds)
+    try:
+        authenticate(
+            host,
+            config.get("username"),
+            config["browser_headless"],
+            config["login_timeout"],
+            Path(output_dir).expanduser(),
+        )
+    except RuntimeError as exc:
+        print(f"[login] {exc}")
+        return 1
     print("[login] done.")
     return 0
 
@@ -163,9 +218,8 @@ def cmd_login(config: dict) -> int:
 def cmd_verify(config: dict) -> int:
     from auth import build_session
 
-    creds = load_credentials()
-    if not creds or not creds.get("canvas_session"):
-        print("[verify] no stored credentials.")
+    creds = load_credentials_for(config, "verify")
+    if creds is None:
         return 1
     session = build_session(config["canvas_host"], creds)
     from auth import verify_session
@@ -214,11 +268,15 @@ def main(argv: Optional[list] = None) -> int:
     if not config_path.exists():
         # Fall back to cwd if not next to the script.
         config_path = Path.cwd() / args.config
-    if not config_path.exists():
-        return SystemExit(f"[config] {args.config} not found.")
 
-    raw = json.loads(config_path.read_text(encoding="utf-8"))
-    config = resolve_config(raw)
+    raw = load_config(config_path)
+    if raw is None:
+        return 2
+    try:
+        config = resolve_config(raw)
+    except (TypeError, ValueError) as exc:
+        print(f"[config] invalid value in {config_path}: {exc}")
+        return 2
 
     dispatch = {
         "list": cmd_list,
