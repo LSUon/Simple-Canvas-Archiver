@@ -89,6 +89,7 @@ def resolve_config(raw: dict) -> dict:
         "download_files": bool(raw.get("download_files", True)),
         "download_pages": bool(raw.get("download_pages", True)),
         "download_syllabus": bool(raw.get("download_syllabus", True)),
+        "skip_images": bool(raw.get("skip_images", False)),
         "concurrency": int(raw.get("concurrency", 5)),
         "browser_headless": bool(raw.get("browser_headless", False)),
         "login_timeout": int(raw.get("login_timeout", 600)),
@@ -161,6 +162,7 @@ def cmd_download(config: dict) -> int:
         "download_files": config["download_files"],
         "download_pages": config["download_pages"],
         "download_syllabus": config["download_syllabus"],
+        "skip_images": config["skip_images"],
     }
     get_config = lambda: config  # noqa: E731
 

@@ -5,6 +5,7 @@
   "download_files": true,
   "download_pages": true,
   "download_syllabus": true,
+  "skip_images": false,
   "concurrency": 5,
   "browser_headless": false,
   "login_timeout": 600,

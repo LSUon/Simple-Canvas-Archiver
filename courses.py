@@ -187,30 +187,39 @@ def download_course(course, session: requests.Session, host: str,
         # Syllabus.txt alone instead of overwriting it with a placeholder.
 
     # --- Files ---------------------------------------------------------- #
+    # The course files index (/api/v1/courses/:id/files) is frequently blocked
+    # (403) for student accounts on hosted Canvas, so we fall back to walking the
+    # course *modules*: each module's page bodies embed href links to the real
+    # files (/courses/:id/files/:file_id), which download correctly with
+    # ?download=1.
     if flags.get("download_files"):
         try:
-            files = _iter_all(course.get_files)
+            course_id = getattr(course, "id", "")
+            module_files = _download_files_via_modules(
+                session, host, course_id, course_dir, bool(flags.get("skip_images"))
+            )
         except Exception as exc:  # noqa: BLE001 - report incomplete archive
             failed += 1
-            files = []
-            print(f"[courses] could not list files for {course_name}: {exc}")
+            print(f"[courses] could not resolve files for {course_name}: {exc}")
+
+        if not module_files:
+            print(f"[courses] no downloadable files found for {course_name}.")
+
+        skip_images = bool(flags.get("skip_images"))
+        _IMAGE_EXT = {
+            ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".svg", ".ico",
+        }
 
         with ThreadPoolExecutor(max_workers=min(get_config().get("concurrency", 5), 15)) as pool:
             futures = []
-            for f in files:
-                # Canvas API exposes the file URL directly (3.6+); older instances
-                # expose download_url. Prefer either.
-                download_url = getattr(f, "download_url", None) or getattr(f, "url", None)
-                if not download_url:
+            for file_url, dest in module_files:
+                # Optionally skip image files (e.g. diagrams, photos, flowcharts).
+                if skip_images and dest.suffix.lower() in _IMAGE_EXT:
+                    skipped += 1
                     continue
-                # Canvas separates the folder hierarchy (``path``) from the leaf
-                # filename (``name``); combine them to preserve structure.
-                folder = safe_path(getattr(f, "path", "") or "")
-                leaf = safe_name(getattr(f, "name", "") or "")
-                rel = os.path.join(folder, leaf) if folder else leaf
-                dest = course_dir / rel
-                url = host.rstrip("/") + download_url if download_url.startswith("/") else download_url
-                futures.append((pool.submit(_stream_file, session, url, dest, get_config), url))
+                futures.append(
+                    (pool.submit(_stream_file, session, file_url, dest, get_config), file_url)
+                )
 
             for fut, file_url in futures:
                 try:
@@ -277,6 +286,161 @@ def _iter_all(get_collection: Callable[[], list]) -> list:
     incomplete archive instead of silently claiming the course is empty.
     """
     return list(get_collection())
+
+
+def _extract_file_id(url: str) -> Optional[str]:
+    """Extract the numeric Canvas file id from a /courses/:id/files/:file_id URL."""
+    match = re.search(r"/files/(\d+)", url)
+    return match.group(1) if match else None
+
+
+# Image content types we treat as "skip when skip_images is set".
+_IMAGE_CONTENT_TYPES = ("image/",)
+
+# Matches the Canvas "Download" button inside a file *preview* page. Canvas
+# serves an HTML preview viewer for some files (e.g. PDFs) instead of the raw
+# file; that page links to the real download via this URL.
+_DOWNLOAD_LINK_RE = re.compile(r"/courses/\d+/files/\d+/download\?download_frd=1")
+
+
+def _classify_file(session: requests.Session, file_url: str) -> tuple[str, bool, Optional[str]]:
+    """
+    Resolve a Canvas file URL into ``(local_name, is_image, download_url)``.
+
+    The local name comes from the attachment metadata ``display_name`` when
+    available. ``is_image`` is determined from the response ``Content-Type``
+    header (reliable) rather than the filename suffix, because Canvas preview
+    links return raw bytes whose metadata has no extension.
+
+    Canvas sometimes serves a *preview* HTML page instead of the raw file (e.g.
+    for PDFs). When the response is HTML, we parse it to find the real download
+    link (``/courses/:id/files/:file_id/download?download_frd=1``) and return it
+    as ``download_url`` so the caller fetches the actual file rather than the
+    HTML preview. ``download_url`` is ``None`` when no preview page is involved.
+    """
+    try:
+        meta = session.get(file_url, timeout=30.0)
+        if meta.status_code != 200:
+            file_id = _extract_file_id(file_url)
+            return (f"file_{file_id}" if file_id else "unnamed", False, None)
+        content_type = (meta.headers.get("Content-Type") or "").lower()
+        file_id = _extract_file_id(file_url)
+
+        # HTML response -> preview page. Extract the real download link so we
+        # fetch the actual file instead of saving the HTML preview.
+        if content_type.startswith("text/html") and meta.text:
+            match = _DOWNLOAD_LINK_RE.search(meta.text)
+            if match:
+                # Make the root-relative link absolute using the original URL's
+                # scheme + host (e.g. "https://canvas.example.edu").
+                scheme_host = file_url[:file_url.index("/", file_url.index("://") + 3)]
+                download_url = scheme_host + match.group(0)
+                return (f"file_{file_id}" if file_id else "unnamed", False, download_url)
+
+        is_image = content_type.startswith(_IMAGE_CONTENT_TYPES)
+        if is_image:
+            # Images are reached via /preview (raw bytes); fall back to id-based name.
+            return (f"file_{file_id}" if file_id else "unnamed", True, None)
+        data = meta.json()
+        if isinstance(data, dict):
+            name = (data.get("attachment") or {}).get("display_name")
+            if name:
+                return (safe_name(str(name)), False, None)
+    except (requests.RequestException, ValueError, TypeError):
+        pass
+    file_id = _extract_file_id(file_url)
+    return (f"file_{file_id}" if file_id else "unnamed", False, None)
+
+
+def _download_files_via_modules(
+    session: requests.Session, host: str, course_id, course_dir: Optional[Path] = None,
+    skip_images: bool = False,
+) -> list:
+    """
+    Extract downloadable file URLs from a course's modules.
+
+    The course files index endpoint (``/api/v1/courses/:id/files``) is often
+    blocked with 403 for student accounts on hosted Canvas, but files are
+    embedded within module *page* bodies. Each page hrefs the real files as
+    ``/courses/:course_id/files/:file_id``, which resolve to the actual file
+    when requested with ``?download=1``. This walks modules -> module items ->
+    page bodies to collect those URLs, returning a list of
+    ``(download_url, local_path)`` tuples ready for streaming.
+    """
+    host_base = host if "://" in host else "https://" + host
+    file_link_re = re.compile(r"/courses/\d+/files/\d+(?:/[a-zA-Z]+)?(?:\?[^\s'\"<>]*)?")
+
+    results: list = []
+    seen_ids: set = set()
+
+    try:
+        modules_resp = session.get(
+            f"{host_base}/api/v1/courses/{course_id}/modules", timeout=30.0
+        )
+    except requests.RequestException as exc:
+        print(f"[courses] could not list modules: {exc}")
+        return results
+
+    if modules_resp.status_code != 200:
+        print(
+            f"[courses] modules listing returned HTTP {modules_resp.status_code}; "
+            "file extraction skipped."
+        )
+        return results
+
+    for module in modules_resp.json():
+        module_id = module.get("id")
+        try:
+            items_resp = session.get(
+                f"{host_base}/api/v1/courses/{course_id}/modules/{module_id}/items",
+                timeout=30.0,
+            )
+        except requests.RequestException as exc:
+            print(f"[courses] could not list module items: {exc}")
+            continue
+        if items_resp.status_code != 200:
+            continue
+
+        for item in items_resp.json():
+            if item.get("type") != "Page":
+                continue
+            page_url = item.get("url")
+            if not page_url:
+                continue
+            try:
+                page_resp = session.get(page_url, timeout=30.0)
+            except requests.RequestException:
+                continue
+            if page_resp.status_code != 200:
+                continue
+
+            body = html.unescape(page_resp.json().get("body", ""))
+            for match in file_link_re.findall(body):
+                full_url = host_base + match
+                file_id = _extract_file_id(full_url)
+                if not file_id or file_id in seen_ids:
+                    continue
+                seen_ids.add(file_id)
+                local_name, is_image, download_url = _classify_file(session, full_url)
+                # Skip image files when requested (detected via Content-Type).
+                if skip_images and is_image:
+                    continue
+                # Place the file under the course directory; fall back to a bare
+                # filename only when no course dir is supplied (defensive).
+                dest = (course_dir / local_name) if course_dir is not None else Path(local_name)
+                # When the file was reached via a preview HTML page, Canvas needs
+                # the "download_frd=1" link to return the real file. Otherwise
+                # fall back to appending "?download=1" to the base URL; this strips
+                # any existing query string (e.g. "?wrap=1") so we don't produce a
+                # malformed "?wrap=1?download=1", which Canvas treats as a JSON
+                # metadata request rather than the raw file.
+                if download_url is not None:
+                    results.append((download_url, dest))
+                else:
+                    base_url = full_url.split("?")[0]
+                    results.append((f"{base_url}?download=1", dest))
+
+    return results
 
 
 def get_name(course) -> str:

@@ -137,7 +137,7 @@ class CanvasClient:
 
     def list_courses(self) -> List[Tuple[int, str, str]]:
         """Return ``(id, name, course_code)`` for every enrolled student course."""
-        courses = self.canvas.get_courses(enrollment_type=["student"], sort_by="course_code")
+        courses = self.canvas.get_courses(enrollment_type="student", sort_by="course_code")
         result = []
         for c in courses:
             result.append((c.id, getattr(c, "name", "") or "", getattr(c, "course_code", "") or ""))
@@ -148,7 +148,7 @@ class CanvasClient:
         Return full ``Course`` objects (including syllabus) for all enrolled
         courses. Full detail objects are needed so ``course.syllabus`` is populated.
         """
-        summary = self.canvas.get_courses(enrollment_type=["student"])
+        summary = self.canvas.get_courses(enrollment_type="student")
         full = []
         for summary_course in summary:
             try:
