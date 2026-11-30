@@ -1,0 +1,14 @@
+{
+  "canvas_host": "https://canvas.your-university.example",
+  "username": "your-sso-username",
+  "output_dir": "~/canvas-archive",
+  "download_files": true,
+  "download_pages": true,
+  "download_syllabus": true,
+  "concurrency": 5,
+  "browser_headless": false,
+  "login_timeout": 600,
+  "connect_timeout": 15.0,
+  "read_timeout": 60.0,
+  "max_backoff": 120.0
+}
