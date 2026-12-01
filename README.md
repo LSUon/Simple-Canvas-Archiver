@@ -76,9 +76,28 @@ python downloader.py login      # open a browser, log in via SSO + MFA, save coo
 python downloader.py verify     # check the saved session is still valid
 python downloader.py list       # list your enrolled courses
 python downloader.py course <course_id>   # archive a single course by ID (useful for testing)
-python downloader.py download   # archive everything
+python downloader.py download   # archive everything (plain line output)
+python downloader.py tui        # archive everything with a live progress dashboard
+python downloader.py tui -v     # ...also show per-file skip/failure detail
 python downloader.py logout     # clear stored credentials
 ```
+
+### TUI mode
+
+`tui` keeps a dashboard pinned in place instead of scrolling a line per file:
+
+- a course-progress bar with elapsed time (the only honest denominator known up
+  front is the number of courses — per-course progress is shown as a spinner
+  plus live file/page/skip/fail counts rather than a fake percentage),
+- running totals and throughput,
+- the most recently updated course,
+- a rolling tail of the latest failures, with the full failure list printed
+  once at the end.
+
+When stdout is not a TTY (piped to a file or CI), `tui` automatically switches
+to plain, ANSI-free line output. Colors are disabled on `TERM=dumb` or when
+`NO_COLOR` is set. Ctrl-C stops the run, leaves already-downloaded files intact,
+and prints a partial summary.
 
 Example archive layout:
 
@@ -108,7 +127,9 @@ canvas-archive/
    a browser on custom and hosted Canvas hosts alike.
 3. **Engine** (`courses.py`): parallel downloads with 429 backoff, atomic
    `.part` → `os.replace` writes, per-request timeouts, and honest skips for
-   files you may not be permitted to read.
+   files you may not be permitted to read. Files come from the course files
+   index first; when that endpoint is blocked for student accounts it falls
+   back to walking module pages and following the embedded file links.
 
 ## Security
 

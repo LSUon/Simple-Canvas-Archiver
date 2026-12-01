@@ -84,18 +84,38 @@ def _backoff_after(retry_after: Optional[str], base: float, max_delay: float) ->
 
 
 def _stream_file(session: requests.Session, url: str, dest: Path,
-                 get_config: Callable[[], dict], max_attempts: int = 5) -> bool:
+                 get_config: Callable[[], dict], max_attempts: int = 5,
+                 verbose: bool = False,
+                 log: Optional[Callable[[str], None]] = None) -> bool:
     """
     Stream a single file to ``dest`` atomically, honoring rate limits.
 
     Returns ``True`` when the file was written and ``False`` when Canvas
-    refused it (403/404) and a ``.skip`` note was written instead. Raises on
-    unrecoverable errors so the caller can count a failure.
+    refused it (403/404, or a Web Link that redirects to the login page) and a
+    ``.skip`` note was written instead. Also treats connection-level failures and
+    a missing staged file (e.g. a concurrent sibling already renamed the ``.part``)
+    as skips rather than hard errors, so a single auth-gated Web Link can't inflate
+    the failure count.
+
+    ``log`` receives human-readable progress notes (defaults to ``print``); the
+    TUI passes a sink so engine output never corrupts its live display.
     """
+    _log = log if log is not None else print
     cfg = get_config()
     timeout = (cfg.get("connect_timeout", 15.0), cfg.get("read_timeout", 60.0))
     max_delay = cfg.get("max_backoff", 120.0)
     session.headers["Accept"] = "*/*"
+
+    def _write_skip(exc: Exception) -> bool:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        note = dest.with_suffix(dest.suffix + ".skip")
+        note.write_text(
+            f"# Skipped: {type(exc).__name__}: {exc}\n# {url}\n",
+            encoding="utf-8",
+        )
+        if verbose:
+            _log(f"[courses] skipped {dest}: {exc}")
+        return False
 
     delay = _backoff_after(None, 1.0, max_delay)
     attempt = 0
@@ -120,17 +140,15 @@ def _stream_file(session: requests.Session, url: str, dest: Path,
         except requests.HTTPError as exc:
             # 403/404 that are not 429 -> skip with an honest note.
             if exc.response is not None and exc.response.status_code in (403, 404):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                note = dest.with_suffix(dest.suffix + ".skip")
-                note.write_text(
-                    f"# Skipped: {exc.response.status_code} for {url}\n",
-                    encoding="utf-8",
-                )
-                return False
+                return _write_skip(exc)
             # Transient -> back off and retry (up to max_attempts).
             delay = _backoff_after(None, delay, max_delay)
             time.sleep(delay)
             delay = min(delay * 2, max_delay)
+        except (OSError, requests.RequestException) as exc:
+            # Connection drop / missing staged file (.part already renamed by a
+            # concurrent sibling) / stall -> skip with a note rather than a failure.
+            return _write_skip(exc)
     # Exhausted retries on a non-skip error -> surface it.
     raise RuntimeError(f"Failed after {max_attempts} attempts downloading {url}")
 
@@ -161,12 +179,20 @@ def _write_text_atomic(dest: Path, text: str) -> None:
 
 def download_course(course, session: requests.Session, host: str,
                     out_root: Path, get_config: Callable[[], dict],
-                    flags: dict) -> dict:
+                    flags: dict, on_event: Optional[Callable] = None,
+                    verbose: bool = False,
+                    log: Optional[Callable[[str], None]] = None) -> dict:
     """
     Download one course's files/pages/syllabus into ``out_root/<course_name>``.
 
-    Returns a small summary dict for logging.
+    Returns a small summary dict for logging. ``on_event`` (when provided) is a
+    callback invoked as ``on_event(kind, **details)`` for every file/page outcome
+    with ``kind`` in ``{"downloaded", "skipped", "failed"}`` and ``details["item"]``
+    in ``{"file", "page"}``, so a caller can render live progress. ``verbose``
+    promotes per-file skip/failure notes; ``log`` receives them (default
+    ``print``), letting the TUI route engine output into its own dashboard.
     """
+    _log = log if log is not None else print
     course_name = safe_name(get_name(course))
     course_dir = out_root / course_name
     course_dir.mkdir(parents=True, exist_ok=True)
@@ -175,6 +201,10 @@ def download_course(course, session: requests.Session, host: str,
     skipped = 0
     failed = 0
     pages = 0
+
+    def _emit(kind: str, **details) -> None:
+        if on_event is not None:
+            on_event(kind, **details)
 
     # --- Syllabus ------------------------------------------------------- #
     if flags.get("download_syllabus"):
@@ -194,17 +224,41 @@ def download_course(course, session: requests.Session, host: str,
     # files (/courses/:id/files/:file_id), which download correctly with
     # ?download=1.
     if flags.get("download_files"):
+        host_base = host if "://" in host else "https://" + host
+        course_id = getattr(course, "id", "")
+        module_skips: list = []
+        resolved = True
+
+        # Primary: the files index. Fall back to module-embedded links when the
+        # index is blocked (403) or empty, which is common for student accounts.
         try:
-            course_id = getattr(course, "id", "")
-            module_files = _download_files_via_modules(
-                session, host, course_id, course_dir, bool(flags.get("skip_images"))
-            )
-        except Exception as exc:  # noqa: BLE001 - report incomplete archive
-            failed += 1
-            print(f"[courses] could not resolve files for {course_name}: {exc}")
+            module_files = _files_from_index(course, host_base, course_dir)
+        except Exception as exc:  # noqa: BLE001 - expected on many student accounts
+            module_files = []
+            _log(f"[courses] files index unavailable for {course_name}: {exc}")
 
         if not module_files:
-            print(f"[courses] no downloadable files found for {course_name}.")
+            try:
+                module_files, module_skips = _download_files_via_modules(
+                    session, host, course_id, course_dir,
+                    bool(flags.get("skip_images")), log=_log,
+                )
+            except Exception as exc:  # noqa: BLE001 - report incomplete archive
+                resolved = False
+                failed += 1
+                _emit("failed", url=None, reason=f"could not resolve files: {exc}")
+                if verbose:
+                    _log(f"[courses] could not resolve files for {course_name}: {exc}")
+                module_files, module_skips = [], []
+
+        if resolved and not module_files and not module_skips:
+            _log(f"[courses] no downloadable files found for {course_name}.")
+
+        # Web Links (auth-gated external URLs) and optionally-ignored images are
+        # reported as skips, never as downloads or failures.
+        skipped += len(module_skips)
+        for url, reason in module_skips:
+            _emit("skipped", url=url, reason=reason, item="file")
 
         skip_images = bool(flags.get("skip_images"))
         _IMAGE_EXT = {
@@ -217,20 +271,29 @@ def download_course(course, session: requests.Session, host: str,
                 # Optionally skip image files (e.g. diagrams, photos, flowcharts).
                 if skip_images and dest.suffix.lower() in _IMAGE_EXT:
                     skipped += 1
+                    _emit("skipped", url=str(file_url), reason="image (skip_images)", item="file")
                     continue
                 futures.append(
-                    (pool.submit(_stream_file, session, file_url, dest, get_config), file_url)
+                    (pool.submit(
+                        _stream_file, session, file_url, dest, get_config,
+                        verbose=verbose, log=_log,
+                    ), file_url)
                 )
 
             for fut, file_url in futures:
                 try:
                     if fut.result():
                         downloaded += 1
+                        _emit("downloaded", url=str(file_url), item="file")
                     else:
                         skipped += 1
+                        _emit("skipped", url=str(file_url),
+                              reason="refused (403/404/web link)", item="file")
                 except Exception as exc:  # noqa: BLE001 - log and continue
                     failed += 1
-                    print(f"[courses] error downloading {file_url}: {exc}")
+                    _emit("failed", url=str(file_url), reason=str(exc), item="file")
+                    if verbose:
+                        _log(f"[courses] error downloading {file_url}: {exc}")
 
     # --- Pages ---------------------------------------------------------- #
     if flags.get("download_pages"):
@@ -242,7 +305,8 @@ def download_course(course, session: requests.Session, host: str,
         except Exception as exc:  # noqa: BLE001 - report incomplete archive
             failed += 1
             page_list = []
-            print(f"[courses] could not list pages for {course_name}: {exc}")
+            _emit("failed", url=None, reason=f"could not list pages: {exc}", item="page")
+            _log(f"[courses] could not list pages for {course_name}: {exc}")
         course_id = getattr(course, "id", "")
         with ThreadPoolExecutor(max_workers=min(get_config().get("concurrency", 5), 15)) as pool:
             futures = []
@@ -265,9 +329,13 @@ def download_course(course, session: requests.Session, host: str,
                 try:
                     fut.result()
                     pages += 1
+                    _emit("downloaded", url=f"pages/{safe_name(title)}.html", item="page")
                 except Exception as exc:  # noqa: BLE001
                     failed += 1
-                    print(f"[courses] error writing page {title!r}: {exc}")
+                    _emit("failed", url=f"pages/{safe_name(title)}.html",
+                          reason=str(exc), item="page")
+                    if verbose:
+                        _log(f"[courses] error writing page {title!r}: {exc}")
 
     return {
         "course": course_name,
@@ -334,9 +402,11 @@ def _iter_file_links(body: str):
         yield href_m.group(1), filename, current_folder
 
 
-def _classify_file(session: requests.Session, file_url: str) -> tuple[str, bool, Optional[str]]:
+def _classify_file(
+    session: requests.Session, file_url: str
+) -> tuple[str, bool, Optional[str], bool]:
     """
-    Resolve a Canvas file URL into ``(local_name, is_image, download_url)``.
+    Resolve a Canvas file URL into ``(local_name, is_image, download_url, is_web_link)``.
 
     The local name comes from the attachment metadata ``display_name`` when
     available. ``is_image`` is determined from the response ``Content-Type``
@@ -348,12 +418,22 @@ def _classify_file(session: requests.Session, file_url: str) -> tuple[str, bool,
     link (``/courses/:id/files/:file_id/download?download_frd=1``) and return it
     as ``download_url`` so the caller fetches the actual file rather than the
     HTML preview. ``download_url`` is ``None`` when no preview page is involved.
+
+    ``is_web_link`` is ``True`` when the URL is a Canvas *Web Link* (an external
+    URL module item): Canvas gates the download endpoint behind authentication and
+    redirects to the login page. Such links are not real uploads and must be
+    counted as skipped rather than downloaded or failed.
     """
     try:
         meta = session.get(file_url, timeout=30.0)
+        # Web Link: the download endpoint redirects (302) to the login page and
+        # the resulting response URL contains "/login". Detect that and skip.
+        if "/login" in (getattr(meta, "url", "") or "").lower():
+            file_id = _extract_file_id(file_url)
+            return (f"file_{file_id}" if file_id else "unnamed", False, None, True)
         if meta.status_code != 200:
             file_id = _extract_file_id(file_url)
-            return (f"file_{file_id}" if file_id else "unnamed", False, None)
+            return (f"file_{file_id}" if file_id else "unnamed", False, None, False)
         content_type = (meta.headers.get("Content-Type") or "").lower()
         file_id = _extract_file_id(file_url)
 
@@ -366,27 +446,64 @@ def _classify_file(session: requests.Session, file_url: str) -> tuple[str, bool,
                 # scheme + host (e.g. "https://canvas.example.edu").
                 scheme_host = file_url[:file_url.index("/", file_url.index("://") + 3)]
                 download_url = scheme_host + match.group(0)
-                return (f"file_{file_id}" if file_id else "unnamed", False, download_url)
+                return (f"file_{file_id}" if file_id else "unnamed", False, download_url, False)
 
         is_image = content_type.startswith(_IMAGE_CONTENT_TYPES)
         if is_image:
             # Images are reached via /preview (raw bytes); fall back to id-based name.
-            return (f"file_{file_id}" if file_id else "unnamed", True, None)
+            return (f"file_{file_id}" if file_id else "unnamed", True, None, False)
         data = meta.json()
         if isinstance(data, dict):
+            # A Web Link carries its external target in metadata.
+            if data.get("link_url"):
+                return (safe_name(str(data.get("display_name") or "Link")), False, None, True)
             name = (data.get("attachment") or {}).get("display_name")
             if name:
-                return (safe_name(str(name)), False, None)
+                return (safe_name(str(name)), False, None, False)
     except (requests.RequestException, ValueError, TypeError):
         pass
     file_id = _extract_file_id(file_url)
-    return (f"file_{file_id}" if file_id else "unnamed", False, None)
+    return (f"file_{file_id}" if file_id else "unnamed", False, None, False)
+
+
+def _files_from_index(course, host_base: str,
+                      course_dir: Optional[Path] = None) -> list:
+    """
+    Return ``(download_url, local_path)`` for the course's files index.
+
+    This is the primary source (``/api/v1/courses/:id/files``). It is often
+    blocked with 403 for student accounts, in which case the caller falls back
+    to walking modules. The local path preserves Canvas's folder layout
+    (``file.path`` is the containing folder, not the file name).
+    """
+    results = []
+    for item in course.get_files():
+        url = getattr(item, "url", None)
+        if not url:
+            continue
+        url = str(url)
+        if "://" not in url:
+            url = host_base + url if url.startswith("/") else f"{host_base}/{url}"
+
+        name = (
+            getattr(item, "display_name", None)
+            or getattr(item, "filename", None)
+            or getattr(item, "name", None)
+            or f"file_{getattr(item, 'id', '')}"
+        )
+        folder = str(getattr(item, "path", "") or "").strip("/")
+        base = course_dir if course_dir is not None else Path(".")
+        rel = base / (Path(safe_path(folder)) / safe_name(str(name)) if folder
+                      else Path(safe_name(str(name))))
+        results.append((url, rel))
+    return results
 
 
 def _download_files_via_modules(
     session: requests.Session, host: str, course_id, course_dir: Optional[Path] = None,
     skip_images: bool = False,
-) -> list:
+    log: Optional[Callable[[str], None]] = None,
+) -> tuple[list, int]:
     """
     Extract downloadable file URLs from a course's modules.
 
@@ -397,10 +514,17 @@ def _download_files_via_modules(
     when requested with ``?download=1``. This walks modules -> module items ->
     page bodies to collect those URLs, returning a list of
     ``(download_url, local_path)`` tuples ready for streaming.
+
+    Returns ``(results, skipped)`` where ``skipped`` is a list of
+    ``(url, reason)`` pairs for items deliberately not downloaded (Canvas Web
+    Links and, when ``skip_images`` is set, images), so the caller can report
+    them as honest skips instead of dropping them from the totals.
     """
+    _log = log if log is not None else print
     host_base = host if "://" in host else "https://" + host
 
     results: list = []
+    skipped: list = []
     seen_ids: set = set()
 
     try:
@@ -408,15 +532,15 @@ def _download_files_via_modules(
             f"{host_base}/api/v1/courses/{course_id}/modules", timeout=30.0
         )
     except requests.RequestException as exc:
-        print(f"[courses] could not list modules: {exc}")
-        return results
+        _log(f"[courses] could not list modules: {exc}")
+        return results, skipped
 
     if modules_resp.status_code != 200:
-        print(
+        _log(
             f"[courses] modules listing returned HTTP {modules_resp.status_code}; "
             "file extraction skipped."
         )
-        return results
+        return results, skipped
 
     for module in modules_resp.json():
         module_id = module.get("id")
@@ -426,7 +550,7 @@ def _download_files_via_modules(
                 timeout=30.0,
             )
         except requests.RequestException as exc:
-            print(f"[courses] could not list module items: {exc}")
+            _log(f"[courses] could not list module items: {exc}")
             continue
         if items_resp.status_code != 200:
             continue
@@ -459,9 +583,15 @@ def _download_files_via_modules(
                 if not file_id or file_id in seen_ids:
                     continue
                 seen_ids.add(file_id)
-                local_name, is_image, download_url = _classify_file(session, full_url)
+                local_name, is_image, download_url, is_web_link = _classify_file(session, full_url)
+                # Web Links are external URLs gated behind Canvas auth; skip them
+                # (counted as skips, never downloaded or failed).
+                if is_web_link:
+                    skipped.append((full_url, "web link (auth-gated)"))
+                    continue
                 # Skip image files when requested (detected via Content-Type).
                 if skip_images and is_image:
+                    skipped.append((full_url, "image (skip_images)"))
                     continue
                 # Prefer the display name shown in the module (link title); fall back
                 # to the metadata-derived name from _classify_file when the title is
@@ -489,7 +619,7 @@ def _download_files_via_modules(
                     base_url = full_url.split("?")[0]
                     results.append((f"{base_url}?download=1", dest))
 
-    return results
+    return results, skipped
 
 
 def get_name(course) -> str:
