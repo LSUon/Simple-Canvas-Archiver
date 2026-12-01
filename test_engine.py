@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from courses import _download_files_via_modules, safe_name
+from courses import _download_files_via_modules, _stream_file, _unique_destinations, safe_name
 
 
 class Resp:
@@ -123,10 +123,68 @@ def test_safe_name():
     assert capped != other
 
 
+def test_unique_destinations():
+    items = [
+        ("u1", Path("/a/x.pdf")),
+        ("u2", Path("/a/x.pdf")),
+        ("u3", Path("/a/x (2).pdf")),
+        ("u4", Path("/a/y.pdf")),
+    ]
+    unique = _unique_destinations(items)
+    dests = [str(dest) for _, dest in unique]
+    assert len(set(dests)) == len(dests), dests
+    assert "/a/x.pdf" in dests and "/a/y.pdf" in dests
+    assert all(url in ("u1", "u2", "u3", "u4") for url, _ in unique)
+
+
+class CtxResp:
+    """Minimal streamed response that always fails with one HTTP status."""
+
+    def __init__(self, status):
+        self.status_code = status
+        self.headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        import requests
+        raise requests.HTTPError(f"{self.status_code} error", response=self)
+
+
+class FailingSession:
+    def __init__(self, status):
+        self.status = status
+        self.headers = {}
+        self.calls = 0
+
+    def get(self, url, stream=False, timeout=None):
+        self.calls += 1
+        return CtxResp(self.status)
+
+
+def test_http_4xx_not_retried(tmp_path):
+    # A 401 means the stored session expired: skip once, don't retry five times.
+    session = FailingSession(401)
+    dest = tmp_path / "course" / "file.pdf"
+    ok = _stream_file(session, "https://canvas.test/f", dest,
+                      get_config=lambda: {}, log=lambda *_: None)
+    assert ok is False
+    assert session.calls == 1, f"4xx should not be retried (got {session.calls})"
+    assert dest.with_suffix(dest.suffix + ".skip").exists()
+
+
 def main() -> int:
+    import tempfile
+
     test_discovery(skip_images=False)
     test_discovery(skip_images=True)
     test_safe_name()
+    test_unique_destinations()
+    test_http_4xx_not_retried(Path(tempfile.mkdtemp()))
     print("ALL ENGINE TESTS PASSED")
     return 0
 

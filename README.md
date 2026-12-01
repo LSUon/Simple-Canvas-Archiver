@@ -102,8 +102,8 @@ python downloader.py logout     # clear stored credentials
   plus live file/page/skip/fail counts rather than a fake percentage),
 - running totals and throughput,
 - the most recently updated course,
-- a rolling tail of the latest failures, with the full failure list printed
-  once at the end.
+- a rolling tail of the latest failures, with a bounded failure list printed
+  once at the end (rerun with `--verbose` for per-file detail).
 
 When stdout is not a TTY (piped to a file or CI), `tui` automatically switches
 to plain, ANSI-free line output. Colors are disabled on `TERM=dumb` or when

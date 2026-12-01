@@ -168,8 +168,11 @@ def _stream_file(session: requests.Session, url: str, dest: Path,
                 os.replace(tmp, dest)
                 return True
         except requests.HTTPError as exc:
-            # 403/404 that are not 429 -> skip with an honest note.
-            if exc.response is not None and exc.response.status_code in (403, 404):
+            status = exc.response.status_code if exc.response is not None else None
+            # 4xx (except 429) is not transient: 403/404 mean auth-gated or
+            # missing, 401 means the session expired, 410 is gone. Retrying
+            # those five times just stalls the run, so skip with an honest note.
+            if status is not None and 400 <= status < 500 and status != 429:
                 return _write_skip(exc)
             # Transient -> back off and retry (up to max_attempts).
             delay = _backoff_after(None, delay, max_delay)
@@ -199,6 +202,34 @@ def _fetch_text(session: requests.Session, url: str,
 # --------------------------------------------------------------------------- #
 # Per-course download
 # --------------------------------------------------------------------------- #
+
+def _unique_destinations(items: list) -> list:
+    """
+    Give colliding ``(url, dest)`` entries unique local paths.
+
+    Canvas allows two uploads with the same display name in the same folder
+    (and module titles repeat across modules). Without this, parallel
+    downloads would race on one ``.part`` file and silently overwrite each
+    other's finished file. The second copy becomes ``name (2).ext``.
+    """
+    used: set = set()
+    unique: list = []
+    for url, dest in items:
+        key = str(dest)
+        if key not in used:
+            used.add(key)
+            unique.append((url, dest))
+            continue
+        index = 2
+        while True:
+            candidate = dest.with_name(f"{dest.stem} ({index}){dest.suffix}")
+            if str(candidate) not in used:
+                break
+            index += 1
+        used.add(str(candidate))
+        unique.append((url, candidate))
+    return unique
+
 
 def _write_text_atomic(dest: Path, text: str) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -281,6 +312,9 @@ def download_course(course, session: requests.Session, host: str,
                     _log(f"[courses] could not resolve files for {course_name}: {exc}")
                 module_files, module_skips = [], []
 
+        # Two uploads can share a display name and folder; keep both.
+        module_files = _unique_destinations(module_files)
+
         if resolved and not module_files and not module_skips:
             _log(f"[courses] no downloadable files found for {course_name}.")
 
@@ -340,9 +374,17 @@ def download_course(course, session: requests.Session, host: str,
         course_id = getattr(course, "id", "")
         with ThreadPoolExecutor(max_workers=min(get_config().get("concurrency", 5), 15)) as pool:
             futures = []
+            used_page_dests: set = set()
             for page in page_list:
                 title = safe_name(getattr(page, "title", "index"))
                 dest = course_dir / "Pages" / (title + ".html")
+                # Page titles are usually unique, but enforce it so two pages
+                # can never race on the same .part file and overwrite each other.
+                counter = 2
+                while str(dest) in used_page_dests:
+                    dest = course_dir / "Pages" / f"{title} ({counter}).html"
+                    counter += 1
+                used_page_dests.add(str(dest))
 
                 # Prefer the body the API already returned; otherwise fetch the
                 # raw wiki HTML for the page slug.
