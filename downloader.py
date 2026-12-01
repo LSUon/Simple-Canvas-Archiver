@@ -5,8 +5,8 @@ Commands
 --------
   list       List enrolled courses (id, name, course code).
   download   Archive all courses using config.json.
-  tui        Archive all courses with a pretty progress TUI (progress bars,
-             live totals, failure-only logging). Use --verbose for per-file detail.
+  tui        Archive all courses with a live progress dashboard (course bar,
+             per-course counts, totals, failure tail). Use --verbose for detail.
   course     Archive a single course by ID.
   login      Force a fresh browser login (refresh cookies).
   verify     Verify the stored session against /api/v1/users/self.
@@ -15,7 +15,7 @@ Commands
 Usage
 -----
   python downloader.py list
-  python downloader.py download
+  python downloader.py download [--verbose]
   python downloader.py tui [--verbose]
   python downloader.py course <course_id>
   python downloader.py login
@@ -116,6 +116,7 @@ class _Dashboard:
     """
 
     _MIN_PAINT_INTERVAL = 0.05  # seconds between redraws
+    _MAX_FAILURES_SHOWN = 50    # cap the final failure dump
 
     def __init__(self, host: str, out_root: Path, courses: list,
                  verbose: bool = False, stream=None):
@@ -255,12 +256,16 @@ class _Dashboard:
         if self.failures:
             lines.append("")
             lines.append(self._w(1, f"failures ({len(self.failures)}):"))
-            for course, url, reason in self.failures:
+            shown = self.failures[: self._MAX_FAILURES_SHOWN]
+            for course, url, reason in shown:
                 target = url or "(course-level)"
                 lines.append(
                     f"  {self._w(31, '✗')} {_clean(course)} -> "
                     f"{_clean(target)}: {_clean(reason)}"
                 )
+            remaining = len(self.failures) - len(shown)
+            if remaining:
+                lines.append(f"  … and {remaining} more (rerun with --verbose for detail)")
         self._write("\n".join(lines) + "\n")
         if interrupted:
             return 130
@@ -401,15 +406,20 @@ def credentials_to_cookies(creds: dict) -> dict:
 
 def resolve_config(raw: dict) -> dict:
     """Apply sensible defaults over the user-provided config."""
+    host = str(raw.get("canvas_host", "")).strip().rstrip("/")
+    # Accept a bare host ("canvas.example.edu") as well as a full URL; Playwright
+    # and requests both need a scheme to resolve the host.
+    if host and "://" not in host:
+        host = "https://" + host
     return {
-        "canvas_host": str(raw.get("canvas_host", "")).rstrip("/"),
+        "canvas_host": host,
         "username": raw.get("username", ""),
         "output_dir": str(raw.get("output_dir", "~/canvas-archive")),
         "download_files": bool(raw.get("download_files", True)),
         "download_pages": bool(raw.get("download_pages", True)),
         "download_syllabus": bool(raw.get("download_syllabus", True)),
         "skip_images": bool(raw.get("skip_images", False)),
-        "concurrency": int(raw.get("concurrency", 5)),
+        "concurrency": max(1, min(int(raw.get("concurrency", 5)), 15)),
         "browser_headless": bool(raw.get("browser_headless", False)),
         "login_timeout": int(raw.get("login_timeout", 600)),
         "connect_timeout": float(raw.get("connect_timeout", 15.0)),
@@ -450,7 +460,7 @@ def cmd_list(config: dict) -> int:
     return 0
 
 
-def cmd_download(config: dict) -> int:
+def cmd_download(config: dict, verbose: bool = False) -> int:
     from client import CanvasClient
 
     creds = load_credentials_for(config, "download")
@@ -490,7 +500,8 @@ def cmd_download(config: dict) -> int:
     for course in courses:
         try:
             summary = download_course(
-                course, client.session, config["canvas_host"], out_root, get_config, flags
+                course, client.session, config["canvas_host"], out_root,
+                get_config, flags, verbose=verbose,
             )
             total_files += summary["files"]
             total_pages += summary["pages"]
@@ -645,6 +656,7 @@ def cmd_course(config: dict, course_id: int, verbose: bool = False) -> int:
     )
     if summary["failed"]:
         print(f"[course] course {course_id} archive may be incomplete ({summary['failed']} failures).")
+        return 1
     return 0
 
 
@@ -706,7 +718,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="List enrolled courses.")
-    sub.add_parser("download", help="Archive all courses.")
+    download_p = sub.add_parser("download", help="Archive all courses.")
+    download_p.add_argument(
+        "--verbose", "-v", action="store_true", help="Also print per-file skip/failure details."
+    )
     course_p = sub.add_parser("course", help="Archive a single course by ID.")
     course_p.add_argument("course_id", help="Canvas course ID to archive.", type=int)
     course_p.add_argument(
@@ -743,13 +758,14 @@ def main(argv: Optional[list] = None) -> int:
 
     dispatch = {
         "list": cmd_list,
-        "download": cmd_download,
         "login": cmd_login,
         "verify": cmd_verify,
         "logout": cmd_logout,
     }
+    if args.command == "download":
+        return cmd_download(config, verbose=args.verbose)
     if args.command == "course":
-        return cmd_course(config, args.course_id, verbose=getattr(args, "verbose", False))
+        return cmd_course(config, args.course_id, verbose=args.verbose)
     if args.command == "tui":
         return cmd_tui(config, verbose=args.verbose)
     return dispatch[args.command](config)

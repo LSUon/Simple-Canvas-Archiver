@@ -19,6 +19,7 @@ Engine guarantees:
 
 from __future__ import annotations
 
+import hashlib
 import html
 import os
 import re
@@ -42,6 +43,35 @@ _TRAILING_DOTS = re.compile(r"\.{2,}$")
 _LEADING_DOTS = re.compile(r"^\.{2,}")
 
 
+# Most Linux filesystems cap a component at 255 bytes. Leave headroom for the
+# engine's ".part"/".skip" and ".html" suffixes.
+_MAX_NAME_BYTES = 200
+
+
+def _truncate_bytes(text: str, max_bytes: int) -> str:
+    """Truncate UTF-8 text without splitting a multi-byte character."""
+    data = text.encode("utf-8")
+    if len(data) <= max_bytes:
+        return text
+    return data[:max_bytes].decode("utf-8", "ignore")
+
+
+def _cap_name(name: str) -> str:
+    """Shorten an over-long path component, preserving its extension."""
+    if len(name.encode("utf-8")) <= _MAX_NAME_BYTES:
+        return name
+    stem, suffix = name, ""
+    if "." in name[1:]:
+        candidate_stem, candidate_ext = name.rsplit(".", 1)
+        if 0 < len(candidate_ext) <= 16 and "/" not in candidate_ext:
+            stem, suffix = candidate_stem, "." + candidate_ext
+    # A short hash keeps truncated siblings distinct instead of overwriting.
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+    budget = _MAX_NAME_BYTES - len(suffix) - len(digest) - 1
+    stem = _truncate_bytes(stem, max(1, budget)).rstrip(" .")
+    return f"{stem}-{digest}{suffix}"
+
+
 def safe_name(name: str) -> str:
     """Sanitize a single path component so it can't escape or break."""
     name = str(name)
@@ -55,7 +85,7 @@ def safe_name(name: str) -> str:
     name = name.strip()
     if name in ("", ".", ".."):
         return "unnamed"
-    return name
+    return _cap_name(name)
 
 
 def safe_path(canvas_path: str) -> str:
@@ -318,16 +348,30 @@ def download_course(course, session: requests.Session, host: str,
                 # raw wiki HTML for the page slug.
                 body = getattr(page, "body", None)
                 if body:
-                    futures.append((pool.submit(_write_text_atomic, dest, body), title))
+                    futures.append(
+                        (pool.submit(_write_text_atomic, dest, body), title, True)
+                    )
                 else:
                     slug = getattr(page, "url", "")
                     raw_url = f"{host}/courses/{course_id}/wiki/raw/{slug}" if slug else ""
                     fetched = _fetch_text(session, raw_url, get_config)
-                    fallback = f"# {title}\n\n" + (fetched or "") if fetched else "# page unavailable\n"
-                    futures.append((pool.submit(_write_text_atomic, dest, fallback), title))
-            for fut, title in futures:
+                    available = bool(fetched)
+                    fallback = (
+                        f"# {title}\n\n{fetched}" if available else "# page unavailable\n"
+                    )
+                    # Write a placeholder note, but don't count an unavailable
+                    # page as a successful download.
+                    futures.append(
+                        (pool.submit(_write_text_atomic, dest, fallback), title, available)
+                    )
+            for fut, title, available in futures:
                 try:
                     fut.result()
+                    if not available:
+                        skipped += 1
+                        _emit("skipped", url=f"pages/{safe_name(title)}.html",
+                              reason="page body unavailable", item="page")
+                        continue
                     pages += 1
                     _emit("downloaded", url=f"pages/{safe_name(title)}.html", item="page")
                 except Exception as exc:  # noqa: BLE001
@@ -424,8 +468,12 @@ def _classify_file(
     redirects to the login page. Such links are not real uploads and must be
     counted as skipped rather than downloaded or failed.
     """
+    # stream=True matters: a Canvas file URL can point at a multi-gigabyte
+    # video. We only inspect status/headers (and, for HTML previews or JSON
+    # metadata, the small body), then close instead of buffering the whole file.
+    meta = None
     try:
-        meta = session.get(file_url, timeout=30.0)
+        meta = session.get(file_url, timeout=30.0, stream=True)
         # Web Link: the download endpoint redirects (302) to the login page and
         # the resulting response URL contains "/login". Detect that and skip.
         if "/login" in (getattr(meta, "url", "") or "").lower():
@@ -452,16 +500,23 @@ def _classify_file(
         if is_image:
             # Images are reached via /preview (raw bytes); fall back to id-based name.
             return (f"file_{file_id}" if file_id else "unnamed", True, None, False)
-        data = meta.json()
-        if isinstance(data, dict):
-            # A Web Link carries its external target in metadata.
-            if data.get("link_url"):
-                return (safe_name(str(data.get("display_name") or "Link")), False, None, True)
-            name = (data.get("attachment") or {}).get("display_name")
-            if name:
-                return (safe_name(str(name)), False, None, False)
+        # Only parse metadata responses; never pull a binary body into memory.
+        if "json" in content_type:
+            data = meta.json()
+            if isinstance(data, dict):
+                # A Web Link carries its external target in metadata.
+                if data.get("link_url"):
+                    return (safe_name(str(data.get("display_name") or "Link")), False, None, True)
+                name = (data.get("attachment") or {}).get("display_name")
+                if name:
+                    return (safe_name(str(name)), False, None, False)
     except (requests.RequestException, ValueError, TypeError):
         pass
+    finally:
+        if meta is not None:
+            close = getattr(meta, "close", None)
+            if close is not None:
+                close()
     file_id = _extract_file_id(file_url)
     return (f"file_{file_id}" if file_id else "unnamed", False, None, False)
 
@@ -503,22 +558,22 @@ def _download_files_via_modules(
     session: requests.Session, host: str, course_id, course_dir: Optional[Path] = None,
     skip_images: bool = False,
     log: Optional[Callable[[str], None]] = None,
-) -> tuple[list, int]:
+) -> tuple[list, list]:
     """
     Extract downloadable file URLs from a course's modules.
 
     The course files index endpoint (``/api/v1/courses/:id/files``) is often
     blocked with 403 for student accounts on hosted Canvas, but files are
-    embedded within module *page* bodies. Each page hrefs the real files as
-    ``/courses/:course_id/files/:file_id``, which resolve to the actual file
-    when requested with ``?download=1``. This walks modules -> module items ->
-    page bodies to collect those URLs, returning a list of
-    ``(download_url, local_path)`` tuples ready for streaming.
+    embedded within module *page* bodies and can also be attached directly as
+    module items. Each file resolves through
+    ``/courses/:course_id/files/:file_id?download=1``. This walks modules ->
+    items -> page bodies, returning ``(download_url, local_path)`` tuples ready
+    for streaming.
 
     Returns ``(results, skipped)`` where ``skipped`` is a list of
-    ``(url, reason)`` pairs for items deliberately not downloaded (Canvas Web
-    Links and, when ``skip_images`` is set, images), so the caller can report
-    them as honest skips instead of dropping them from the totals.
+    ``(url, reason)`` pairs for items deliberately not downloaded (external
+    module links and, when ``skip_images`` is set, images), so the caller can
+    report them as honest skips instead of dropping them from the totals.
     """
     _log = log if log is not None else print
     host_base = host if "://" in host else "https://" + host
@@ -544,6 +599,7 @@ def _download_files_via_modules(
 
     for module in modules_resp.json():
         module_id = module.get("id")
+        module_name = str(module.get("name") or module.get("title") or "").strip()
         try:
             items_resp = session.get(
                 f"{host_base}/api/v1/courses/{course_id}/modules/{module_id}/items",
@@ -556,7 +612,45 @@ def _download_files_via_modules(
             continue
 
         for item in items_resp.json():
-            if item.get("type") != "Page":
+            item_type = item.get("type")
+
+            # External URL items are not Canvas uploads; count them as skips.
+            if item_type == "ExternalUrl":
+                target = item.get("external_url") or item.get("url") or ""
+                skipped.append((str(target), "web link (external module item)"))
+                continue
+
+            # Files attached directly to a module (not embedded in a page body).
+            if item_type == "File":
+                file_id = item.get("content_id") or _extract_file_id(
+                    str(item.get("url") or "")
+                )
+                if not file_id or str(file_id) in seen_ids:
+                    continue
+                seen_ids.add(str(file_id))
+                raw_url = f"{host_base}/courses/{course_id}/files/{file_id}?download=1"
+                local_name, is_image, download_url, is_web_link = _classify_file(
+                    session, raw_url
+                )
+                if is_web_link:
+                    skipped.append((raw_url, "web link (auth-gated)"))
+                    continue
+                if skip_images and is_image:
+                    skipped.append((raw_url, "image (skip_images)"))
+                    continue
+                name = str(item.get("title") or "").strip() or local_name
+                folder = safe_name(module_name) if module_name else ""
+                if course_dir is not None:
+                    dest = (
+                        course_dir / folder / safe_name(name)
+                        if folder else course_dir / safe_name(name)
+                    )
+                else:
+                    dest = Path(folder) / safe_name(name) if folder else Path(safe_name(name))
+                results.append((download_url or raw_url, dest))
+                continue
+
+            if item_type != "Page":
                 continue
             page_url = item.get("url")
             if not page_url:
@@ -567,8 +661,12 @@ def _download_files_via_modules(
                 continue
             if page_resp.status_code != 200:
                 continue
+            try:
+                page_body = page_resp.json().get("body", "")
+            except (ValueError, TypeError, AttributeError):
+                continue
 
-            body = html.unescape(page_resp.json().get("body", ""))
+            body = html.unescape(page_body)
             # Each file link carries its Canvas folder (the enclosing heading) and
             # its display name (the link title); preserve both so the archive keeps
             # the course's original folder hierarchy instead of flattening every file

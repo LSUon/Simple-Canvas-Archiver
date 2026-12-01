@@ -32,8 +32,8 @@ playwright install chromium
 ```
 
 > If you ever run the login on a truly headless server (no display), install
-> `xvfb` (`pacman -S x11-xserver-utils` / `Xvfb`) so the browser window has a
-> display to render on.
+> Xvfb (`sudo pacman -S xorg-server-xvfb`) so the browser window has a display
+> to render on.
 
 ## Configure
 
@@ -53,21 +53,31 @@ cp config.json.example config.json
   "download_files": true,
   "download_pages": true,
   "download_syllabus": true,
+  "skip_images": false,
   "concurrency": 5,
   "browser_headless": false,
-  "login_timeout": 600
+  "login_timeout": 600,
+  "connect_timeout": 15.0,
+  "read_timeout": 60.0,
+  "max_backoff": 120.0
 }
 ```
 
+`config.json` is git-ignored: it contains your host and username and should
+never be committed.
+
 | Field | Meaning |
 |-------|---------|
-| `canvas_host` | Your Canvas base URL |
+| `canvas_host` | Your Canvas base URL (a bare host is accepted and gets `https://`) |
 | `username` | Your SSO username (stored with the cookie for reference) |
 | `output_dir` | Where the archive is written (~ is expanded) |
 | `download_files/pages/syllabus` | Toggle each content type |
+| `skip_images` | Skip image files (diagrams, screenshots) instead of archiving them |
 | `concurrency` | Parallel download workers (capped at 15) |
 | `browser_headless` | `false` = show a browser window for SSO/MFA; `true` = fully headless (needs a display / Xvfb) |
 | `login_timeout` | Seconds to wait for the user to finish SSO + MFA (default 600) |
+| `connect_timeout` / `read_timeout` | Per-request connect/read timeouts in seconds |
+| `max_backoff` | Upper bound on 429 retry delays in seconds |
 
 ## Usage
 
@@ -77,6 +87,7 @@ python downloader.py verify     # check the saved session is still valid
 python downloader.py list       # list your enrolled courses
 python downloader.py course <course_id>   # archive a single course by ID (useful for testing)
 python downloader.py download   # archive everything (plain line output)
+python downloader.py download -v  # ...also show per-file skip/failure detail
 python downloader.py tui        # archive everything with a live progress dashboard
 python downloader.py tui -v     # ...also show per-file skip/failure detail
 python downloader.py logout     # clear stored credentials
@@ -138,7 +149,10 @@ canvas-archive/
   identity-provider and third-party cookies are not harvested.
 - Stored credentials are bound to that host: changing `canvas_host` requires a
   fresh `login` rather than silently sending the old cookie to a new host.
-- The credential file is created with restrictive permissions (`0600`).
+- The credential file is created with restrictive permissions (`0600`), and
+  the persistent browser profile that holds SSO session material is kept
+  private (`0700`).
+- `config.json` is git-ignored so your Canvas host/username is not committed.
 
 ## Notes / limitations
 

@@ -10,12 +10,14 @@ import threading
 import http.server
 import socketserver
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import auth as auth_mod
-from downloader import main as cli_main
+import downloader
+from downloader import main as cli_main, resolve_config
 
 
 NAMES = {"1001": "Intro to CS", "1002": "Calculus I"}
@@ -113,6 +115,26 @@ def main() -> int:
     assert rc == 0, f"logout returned {rc}"
 
     assert not auth_mod.CREDENTIALS_FILE.exists(), "credentials should be removed after logout"
+
+    # A bare host must be upgraded to https so requests/Playwright get a scheme.
+    resolved = resolve_config({"canvas_host": "canvas.example.edu/"})
+    assert resolved["canvas_host"] == "https://canvas.example.edu", resolved["canvas_host"]
+    assert resolve_config({"concurrency": 0})["concurrency"] == 1
+    assert resolve_config({"concurrency": 99})["concurrency"] == 15
+
+    # Single-course mode must exit non-zero when the course had failures.
+    cfg = resolve_config({
+        "canvas_host": host,
+        "output_dir": str(tmp / "archive"),
+    })
+    summary = {"course": "Broken", "files": 1, "pages": 0, "skipped": 0, "failed": 1}
+    with patch.object(downloader, "load_credentials_for", return_value={"canvas_host": host}), \
+         patch.object(downloader, "credentials_to_cookies", return_value={}), \
+         patch("client.CanvasClient") as mock_client, \
+         patch.object(downloader, "download_course", return_value=summary):
+        mock_client.return_value.canvas.get_course.return_value = type("C", (), {})()
+        rc = downloader.cmd_course(cfg, 1001)
+    assert rc == 1, f"course with failures should return 1, got {rc}"
 
     server.shutdown()
     print("ALL CLI TESTS PASSED")

@@ -20,6 +20,15 @@ htmlcov/
 # Logs
 *.log
 
+# Local configuration and secrets (contains your Canvas host / username).
+config.json
+
+# Playwright persistent profile (may contain SSO session material).
+.browser-profile/
+
+# Scratch files
+_tmp_*
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

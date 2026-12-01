@@ -148,7 +148,9 @@ class CanvasClient:
         Return full ``Course`` objects (including syllabus) for all enrolled
         courses. Full detail objects are needed so ``course.syllabus`` is populated.
         """
-        summary = self.canvas.get_courses(enrollment_type="student")
+        summary = self.canvas.get_courses(
+            enrollment_type="student", sort_by="course_code"
+        )
         full = []
         for summary_course in summary:
             try:

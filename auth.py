@@ -341,8 +341,15 @@ def authenticate(host: str, username: Optional[str], headless: bool,
       5. Verify via ``/api/v1/users/self``.
       6. Persist and return the credential.
     """
+    host = host if "://" in host else "https://" + host
     profile_dir = Path(output_dir) / ".browser-profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
+    # The persistent Chromium profile stores IdP/SSO session material; keep it
+    # private even when the archive directory is more permissive.
+    try:
+        os.chmod(profile_dir, 0o700)
+    except OSError:
+        pass
 
     print(f"[auth] launching browser (headless={'yes' if headless else 'no'}) ...")
     cookies = _harvest_cookies(host, profile_dir, headless, timeout)
