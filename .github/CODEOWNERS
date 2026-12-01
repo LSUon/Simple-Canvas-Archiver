@@ -1,9 +1,4 @@
 # Code owners for pull request reviews.
-# https://docs.github.com/en/repositories/managing-project-settings/assigning-issues-or-pr-reviewers-to-code-owners
-#
-# Each rule lists path glob patterns followed by the reviewers assigned to them.
-# A path rule overrides broader rules; later rules override earlier ones.
-# Reviewers may be GitHub usernames (`@user`) or team slugs (`@org/team`).
 
 # Review all pull requests by default
 *                       @LSUon
