@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import requests
+from canvasapi.exceptions import ResourceDoesNotExist
 
 
 # --------------------------------------------------------------------------- #
@@ -235,6 +236,9 @@ def download_course(course, session: requests.Session, host: str,
     if flags.get("download_pages"):
         try:
             page_list = list(course.get_pages())
+        except ResourceDoesNotExist:
+            # 404 -> the course simply has no pages. Not a failure.
+            page_list = []
         except Exception as exc:  # noqa: BLE001 - report incomplete archive
             failed += 1
             page_list = []
@@ -303,6 +307,33 @@ _IMAGE_CONTENT_TYPES = ("image/",)
 _DOWNLOAD_LINK_RE = re.compile(r"/courses/\d+/files/\d+/download\?download_frd=1")
 
 
+def _iter_file_links(body: str):
+    """
+    Parse a Canvas module page body and yield ``(href, filename, folder)`` tuples
+    for every embedded file link.
+
+    ``filename`` comes from the link ``title`` attribute (falling back to the link
+    text); ``folder`` is the nearest preceding heading (h2/h3), which Canvas
+    renders as the file's containing folder/section. Both are returned raw so the
+    caller can sanitize them. This preserves the course's original folder
+    hierarchy rather than flattening every file under the course directory.
+    """
+    current_folder = ""
+    for tag in re.finditer(r"<a([^\>]*)>([^<]*)</a>", body):
+        attrs, link_text = tag.group(1), tag.group(2)
+        href_m = re.search(r'href="([^"]+)"', attrs)
+        if not href_m:
+            continue
+        title_m = re.search(r'title="([^"]*)"', attrs)
+        filename = (title_m.group(1) if title_m else link_text).strip()
+        # The nearest preceding heading is the file's containing folder.
+        headings = re.findall(r"<(h[23])[^>]*>(.*?)</\1>", body[: tag.start()], re.S)
+        if headings:
+            current_folder = re.sub(r"<[^>]+>", "", headings[-1][1]).strip()
+            current_folder = re.sub(r"^&nbsp;", "", current_folder).strip()
+        yield href_m.group(1), filename, current_folder
+
+
 def _classify_file(session: requests.Session, file_url: str) -> tuple[str, bool, Optional[str]]:
     """
     Resolve a Canvas file URL into ``(local_name, is_image, download_url)``.
@@ -368,7 +399,6 @@ def _download_files_via_modules(
     ``(download_url, local_path)`` tuples ready for streaming.
     """
     host_base = host if "://" in host else "https://" + host
-    file_link_re = re.compile(r"/courses/\d+/files/\d+(?:/[a-zA-Z]+)?(?:\?[^\s'\"<>]*)?")
 
     results: list = []
     seen_ids: set = set()
@@ -415,8 +445,16 @@ def _download_files_via_modules(
                 continue
 
             body = html.unescape(page_resp.json().get("body", ""))
-            for match in file_link_re.findall(body):
-                full_url = host_base + match
+            # Each file link carries its Canvas folder (the enclosing heading) and
+            # its display name (the link title); preserve both so the archive keeps
+            # the course's original folder hierarchy instead of flattening every file
+            # under the course directory.
+            for href, link_title, folder in _iter_file_links(body):
+                # _iter_file_links returns the raw href, which Canvas renders as a
+                # full URL (scheme + host). Use it directly; only prepend the host
+                # base for the rare relative href, mirroring the original
+                # "host_base + match" behaviour for path-only links.
+                full_url = href if "://" in href else f"{host_base}{href}"
                 file_id = _extract_file_id(full_url)
                 if not file_id or file_id in seen_ids:
                     continue
@@ -425,9 +463,20 @@ def _download_files_via_modules(
                 # Skip image files when requested (detected via Content-Type).
                 if skip_images and is_image:
                     continue
-                # Place the file under the course directory; fall back to a bare
-                # filename only when no course dir is supplied (defensive).
-                dest = (course_dir / local_name) if course_dir is not None else Path(local_name)
+                # Prefer the display name shown in the module (link title); fall back
+                # to the metadata-derived name from _classify_file when the title is
+                # empty.
+                display = (link_title or "").strip()
+                final_name = display if display else local_name
+                # Place the file under its containing folder inside the course dir,
+                # preserving Canvas's folder hierarchy. Fall back to the bare file
+                # name when no course dir is supplied (defensive).
+                if course_dir is not None:
+                    dest = course_dir / (safe_name(folder) if folder else ".")
+                    dest = dest / safe_name(final_name)
+                else:
+                    head = safe_name(folder) if folder else "unnamed"
+                    dest = Path(head) / safe_name(final_name)
                 # When the file was reached via a preview HTML page, Canvas needs
                 # the "download_frd=1" link to return the real file. Otherwise
                 # fall back to appending "?download=1" to the base URL; this strips

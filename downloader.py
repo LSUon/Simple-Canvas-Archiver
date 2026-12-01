@@ -5,6 +5,7 @@ Commands
 --------
   list       List enrolled courses (id, name, course code).
   download   Archive all courses using config.json.
+  course     Archive a single course by ID.
   login      Force a fresh browser login (refresh cookies).
   verify     Verify the stored session against /api/v1/users/self.
   logout     Clear stored credentials.
@@ -13,6 +14,7 @@ Usage
 -----
   python downloader.py list
   python downloader.py download
+  python downloader.py course <course_id>
   python downloader.py login
   python downloader.py verify
   python downloader.py logout
@@ -196,6 +198,63 @@ def cmd_download(config: dict) -> int:
     return 0
 
 
+def cmd_course(config: dict, course_id: int) -> int:
+    """
+    Archive a single course by ID.
+
+    Useful for testing or re-archiving one course without re-downloading everything.
+    """
+    from client import CanvasClient
+
+    creds = load_credentials_for(config, "course")
+    if creds is None:
+        return 1
+
+    out_root = Path(config["output_dir"]).expanduser()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    client = CanvasClient(
+        config["canvas_host"],
+        credentials_to_cookies(creds),
+        config["connect_timeout"],
+        config["read_timeout"],
+    )
+
+    try:
+        course = client.canvas.get_course(course_id)
+    except Exception as exc:  # noqa: BLE001 - surface API failures to the shell
+        print(f"[course] could not load course {course_id}: {exc}")
+        return 1
+
+    # Record that the syllabus field was actually loaded (mirrors get_courses_full).
+    setattr(course, "_syllabus_loaded", True)
+
+    flags = {
+        "download_files": config["download_files"],
+        "download_pages": config["download_pages"],
+        "download_syllabus": config["download_syllabus"],
+        "skip_images": config["skip_images"],
+    }
+    get_config = lambda: config  # noqa: E731
+
+    try:
+        summary = download_course(
+            course, client.session, config["canvas_host"], out_root, get_config, flags
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[course] failed to download course {course_id}: {exc}")
+        return 1
+
+    print(
+        f"[course] {summary['course']}: "
+        f"{summary['files']} files, {summary['pages']} pages, "
+        f"{summary['skipped']} skipped, {summary['failed']} failed"
+    )
+    if summary["failed"]:
+        print(f"[course] course {course_id} archive may be incomplete ({summary['failed']} failures).")
+    return 0
+
+
 def cmd_login(config: dict) -> int:
     host = config["canvas_host"]
     if not host:
@@ -255,6 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="List enrolled courses.")
     sub.add_parser("download", help="Archive all courses.")
+    course_p = sub.add_parser("course", help="Archive a single course by ID.")
+    course_p.add_argument("course_id", help="Canvas course ID to archive.", type=int)
     sub.add_parser("login", help="Force a fresh browser login.")
     sub.add_parser("verify", help="Verify the stored session.")
     sub.add_parser("logout", help="Clear stored credentials.")
@@ -287,6 +348,8 @@ def main(argv: Optional[list] = None) -> int:
         "verify": cmd_verify,
         "logout": cmd_logout,
     }
+    if args.command == "course":
+        return cmd_course(config, args.course_id)
     return dispatch[args.command](config)
 
 
