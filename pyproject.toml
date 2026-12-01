@@ -39,7 +39,7 @@ classifiers = [
 ]
 dependencies = [
     "canvasapi>=3.6.0,<4",
-    "requests>=2.32.0",
+    "requests>=2.34.2",
     "playwright>=1.48.0",
 ]
 
