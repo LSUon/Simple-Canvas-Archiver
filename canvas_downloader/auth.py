@@ -390,8 +390,9 @@ def main(argv: Optional[list] = None) -> int:
     """Force a fresh login (refresh cookies)."""
     from json.decoder import JSONDecodeError
 
-    base = Path(__file__).resolve().parent
-    config_path = base / "config.json"
+    config_path = Path("config.json")
+    if not config_path.exists():
+        config_path = Path(__file__).resolve().parent.parent / "config.json"
     if not config_path.exists():
         print(f"[auth] {config_path} not found; copy config.json.example.")
         return 2
@@ -410,7 +411,8 @@ def main(argv: Optional[list] = None) -> int:
     output_dir = Path(output_dir).expanduser()
 
     credentials = authenticate(host, username, headless, timeout, output_dir)
-    print("[auth] login complete; credentials saved.")
+    label = credentials.get("username") or username or "your account"
+    print(f"[auth] login complete; credentials saved for {label}.")
     return 0
 
 

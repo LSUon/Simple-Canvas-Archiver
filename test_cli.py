@@ -15,9 +15,9 @@ from unittest.mock import patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import auth as auth_mod
-import downloader
-from downloader import main as cli_main, resolve_config
+from canvas_downloader import auth as auth_mod
+from canvas_downloader import downloader
+from canvas_downloader.downloader import main as cli_main, resolve_config
 
 
 NAMES = {"1001": "Intro to CS", "1002": "Calculus I"}
@@ -130,7 +130,7 @@ def main() -> int:
     summary = {"course": "Broken", "files": 1, "pages": 0, "skipped": 0, "failed": 1}
     with patch.object(downloader, "load_credentials_for", return_value={"canvas_host": host}), \
          patch.object(downloader, "credentials_to_cookies", return_value={}), \
-         patch("client.CanvasClient") as mock_client, \
+         patch("canvas_downloader.client.CanvasClient") as mock_client, \
          patch.object(downloader, "download_course", return_value=summary):
         mock_client.return_value.canvas.get_course.return_value = type("C", (), {})()
         rc = downloader.cmd_course(cfg, 1001)
@@ -139,6 +139,11 @@ def main() -> int:
     server.shutdown()
     print("ALL CLI TESTS PASSED")
     return 0
+
+
+def test_cli_suite():
+    """Run the whole scripted suite under pytest."""
+    assert main() == 0
 
 
 if __name__ == "__main__":

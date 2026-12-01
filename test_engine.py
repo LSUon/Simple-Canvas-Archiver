@@ -13,7 +13,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from courses import _download_files_via_modules, _stream_file, _unique_destinations, safe_name
+from canvas_downloader.courses import (
+    _download_files_via_modules,
+    _stream_file,
+    _unique_destinations,
+    safe_name,
+)
 
 
 class Resp:
@@ -80,7 +85,7 @@ def make_session():
     ])
 
 
-def test_discovery(skip_images: bool):
+def _check_discovery(skip_images: bool):
     session = make_session()
     course_dir = Path("/archive/Course")
     results, skipped = _download_files_via_modules(
@@ -180,13 +185,18 @@ def test_http_4xx_not_retried(tmp_path):
 def main() -> int:
     import tempfile
 
-    test_discovery(skip_images=False)
-    test_discovery(skip_images=True)
+    _check_discovery(skip_images=False)
+    _check_discovery(skip_images=True)
     test_safe_name()
     test_unique_destinations()
     test_http_4xx_not_retried(Path(tempfile.mkdtemp()))
     print("ALL ENGINE TESTS PASSED")
     return 0
+
+
+def test_engine_suite():
+    """Run the whole scripted suite under pytest."""
+    assert main() == 0
 
 
 if __name__ == "__main__":

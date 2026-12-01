@@ -14,8 +14,8 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import auth as auth_mod
-from downloader import main as cli_main
+from canvas_downloader import auth as auth_mod
+from canvas_downloader.downloader import main as cli_main
 
 
 FILES = {
@@ -70,7 +70,6 @@ class MockCanvas(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        query = self.path.split("?", 1)[1] if "?" in self.path else ""
         if path.endswith("/api/v1/users/self"):
             self._send_json(200, {"id": 42, "name": "Test User", "login_id": "sso-user"})
         elif path == "/api/v1/courses" or path.startswith("/api/v1/courses?"):
@@ -174,6 +173,11 @@ def main() -> int:
     server.shutdown()
     print("ALL DOWNLOAD TESTS PASSED")
     return 0
+
+
+def test_download_suite():
+    """Run the whole scripted suite under pytest."""
+    assert main() == 0
 
 
 if __name__ == "__main__":

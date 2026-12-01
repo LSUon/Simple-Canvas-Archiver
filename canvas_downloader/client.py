@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Tuple
 from canvasapi import Canvas
 from canvasapi.requester import Requester
 
-from auth import build_session
+from .auth import build_session
 
 
 class CookieRequester(Requester):

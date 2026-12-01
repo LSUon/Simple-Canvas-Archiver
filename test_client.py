@@ -14,8 +14,8 @@ from pathlib import Path
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import CanvasClient
-from auth import build_session, verify_session
+from canvas_downloader.client import CanvasClient
+from canvas_downloader.auth import build_session, verify_session
 
 
 class MockCanvas(http.server.BaseHTTPRequestHandler):
@@ -98,6 +98,11 @@ def main() -> int:
     server.shutdown()
     print("ALL TESTS PASSED")
     return 0
+
+
+def test_client_suite():
+    """Run the whole scripted suite under pytest."""
+    assert main() == 0
 
 
 if __name__ == "__main__":

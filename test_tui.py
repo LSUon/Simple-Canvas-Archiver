@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import downloader
+from canvas_downloader import downloader
 
 
 class TTY(io.StringIO):
@@ -74,7 +74,7 @@ def run_tui(stream, verbose=False):
     try:
         with patch.object(downloader, "load_credentials_for", return_value={"canvas_host": config["canvas_host"]}), \
              patch.object(downloader, "credentials_to_cookies", return_value={}), \
-             patch("client.CanvasClient") as mock_client, \
+             patch("canvas_downloader.client.CanvasClient") as mock_client, \
              patch.object(downloader, "download_course", side_effect=fake_download_course):
             mock_client.return_value.get_courses_full.return_value = COURSES
             rc = downloader.cmd_tui(config, verbose=verbose)
@@ -114,6 +114,11 @@ def main() -> int:
 
     print("ALL TUI TESTS PASSED")
     return 0
+
+
+def test_tui_suite():
+    """Run the whole scripted suite under pytest."""
+    assert main() == 0
 
 
 if __name__ == "__main__":
