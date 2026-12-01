@@ -1,7 +1,7 @@
 # Code owners for pull request reviews.
 
 # Review all pull requests by default
-*                       @LSUon
+*                     @LSUon
 
 # Package source
 canvas_downloader/    @LSUon
