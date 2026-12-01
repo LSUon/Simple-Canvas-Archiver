@@ -13,9 +13,16 @@ env/
 
 # Test / coverage artifacts
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 coverage.xml
 htmlcov/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
 
 # Logs
 *.log

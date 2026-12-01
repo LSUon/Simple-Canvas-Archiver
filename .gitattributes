@@ -1,0 +1,9 @@
+# Normalize line endings in the repository; checkout native on Windows.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.zip binary

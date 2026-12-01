@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security report
+    url: https://github.com/LSUon/CanvasDownload/security/advisories/new
+    about: Report credential, cookie, or path-handling issues privately.
+  - name: Question or usage help
+    url: https://github.com/LSUon/CanvasDownload/discussions
+    about: Ask for help with installation, configuration, or a run.
