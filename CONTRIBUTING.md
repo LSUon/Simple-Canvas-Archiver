@@ -6,8 +6,8 @@ development setup and the expectations for a pull request.
 ## Development setup
 
 ```bash
-git clone https://github.com/LSUon/CanvasDownload.git
-cd CanvasDownload
+git clone https://github.com/LSUon/Simple-Canvas-Archiver.git
+cd Simple-Canvas-Archiver
 
 python3 -m venv .venv
 . .venv/bin/activate          # Windows: .venv\Scripts\activate
