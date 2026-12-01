@@ -1,59 +1,62 @@
-# Security Policy
-
-## Supported versions
-
-| Version | Supported |
-|---------|-----------|
-| 1.x     | Yes       |
-
-Security fixes are made on the `main` branch and released as a new patch
-version.
+# Security policy
 
 ## Reporting a vulnerability
 
-Please **do not** open a public issue for a security problem.
+If you have discovered a security vulnerability in `LSUon/Simple-Canvas-Archiver`, please report it privately. Do not file a public issue.
 
-Use GitHub's private vulnerability reporting:
+**Primary channel (confidential GitHub issue):**
 
-1. Go to the repository's **Security** tab.
-2. Choose **Report a vulnerability** (GitHub Security Advisories).
-3. Describe the issue, the affected version, and how to reproduce it.
+Open a [new confidential issue](https://github.com/LSUon/Simple-Canvas-Archiver/issues/new) on this repository. Confidential issues are visible only to project members. Include:
 
-If private reporting is unavailable, contact the maintainer
-[@LSUon](https://github.com/LSUon) through GitHub and ask for a private channel.
-Please include enough detail to reproduce the problem, but never send real
-cookies or course content.
+- A description of the vulnerability.
+- The project version (commit SHA or release tag) where you observed it.
+- Reproduction steps, ideally as a minimal failing case.
+- The impact you assess (data disclosure, integrity, availability, etc.) and a proposed CVSS v3.1 score if you have one.
+- Your preferred attribution if and when we disclose publicly.
 
-You can expect an acknowledgement within a few days. Once a fix is ready, the
-advisory and a patched release will be published, and you will be credited
-unless you prefer otherwise.
+**Backup channel:**
+
+If for some reason a confidential issue cannot be created, email the maintainer (`@LSUon`) directly. The maintainer creates the confidential issue on your behalf and credits you as the reporter.
+
+## What to expect
+
+- **Acknowledgement: in 5 business days.** You receive a reply confirming receipt and a tracking handle (the confidential issue number).
+- **Triage and assessment: in 10 business days.** The maintainer assesses impact and severity, asks any clarifying questions, and confirms the disclosure timeline.
+- **Fix and disclosure: in 90 days of acknowledgement.** A fix lands on `main`, a release tag is cut, and the issue is made public (or a CVE is filed, where applicable). Coordinated disclosure with you is the default; we do not publicly disclose before discussing timing.
+- If a fix requires longer than 90 days (architectural change, upstream dependency), we reach out before day 90 to discuss an extended timeline.
+
+## Severity rubric
+
+The maintainer scores each report against CVSS v3.1. The general response posture by severity:
+
+| CVSS score | Severity | Posture |
+|---|---|---|
+| 9.0-10.0 | Critical | Hotfix release on a private branch; coordinated disclosure in 7 days of fix availability. |
+| 7.0-8.9 | High | Patch release in 30 days; disclosure in 60 days. |
+| 4.0-6.9 | Medium | Fix in the next scheduled minor release in 60 days. |
+| 0.1-3.9 | Low | Fix in the next minor release; disclosure with the release notes. |
 
 ## Scope
 
-This project handles authenticated sessions, so the following are treated as
-security issues:
+In scope:
 
-- credential or cookie leakage (logs, error messages, files, git history),
-- cookies being sent to a host other than the configured `canvas_host`,
-- path traversal or symlink escapes from untrusted Canvas names,
-- arbitrary code execution or command injection from Canvas-controlled data,
-- dependency or CI configuration that exposes secrets.
+- Code in this repository.
+- Templates or configuration whose adoption could create a security issue in a downstream consumer.
+- Conformance assertions whose failure mode could mask a security issue.
 
-## Not security issues
+Out of scope:
 
-- Canvas returning `403`/`404` for content your account may not read; that is
-  reported as a skip by design.
-- Rate limiting (`429`) or session expiry; both are handled by backoff and a
-  fresh `login`.
-- Violating an institution's acceptable-use policy or downloading content you
-  are not authorized to access. That is outside this project's scope, and the
-  [disclaimer](README.md) applies.
+- Vulnerabilities in the hosting platform (GitHub) rather than in this project's own code.
+- Vulnerabilities in third-party dependencies that have not been forked or modified here (report upstream).
+- Vulnerabilities in projects that adopt this template; report those to that project's own maintainer per its `SECURITY.md`.
 
-## Handling credentials safely
+## After fix
 
-- Stored credentials live at `~/.config/canvas-downloader/credentials.json`
-  (mode `0600`). Run `canvas-downloader logout` to remove them.
-- The Playwright profile at `<output_dir>/.browser-profile` may contain SSO
-  session material and is kept `0700`. Delete it if you stop using the tool.
-- If a cookie is exposed, end the Canvas session from your account settings;
-  removing the local file is not enough.
+- The confidential issue becomes public.
+- The relevant CHANGELOG entry includes a `Changelog: security` trailer per the `changelog` standard.
+- If a CVE was assigned, it is referenced in the release notes.
+- The reporter is acknowledged by name or handle, as preferred.
+
+## Defense-in-depth
+
+For broader GitHub security guidance, refer to the [GitHub Security guide](https://github.com/security).
