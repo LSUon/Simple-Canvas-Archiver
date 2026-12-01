@@ -1,49 +1,75 @@
-# Canvas Downloader (Linux)
+# Canvas Downloader
 
-A terminal-based archiver for **all** of your Canvas courses on Arch Linux. It
-authenticates with your existing Canvas **login (session cookie)** — no Canvas
-API token required — which matters because your institution authenticates via
-**SSO (SAML/Entra/Shibboleth) with interactive MFA**.
+Archive **all** of your Canvas courses from the command line: files, pages, and
+syllabi, with the original folder structure preserved.
 
-The upstream [BrkBuilds/Canvas-Downloader](https://github.com/BrkBuilds/Canvas-Downloader)
-is a Windows/macOS GUI app and cannot run as a headless script, so this is a
-purpose-built Python CLI.
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+[![Tests](https://github.com/LSUon/CanvasDownload/actions/workflows/ci.yml/badge.svg)](https://github.com/LSUon/CanvasDownload/actions/workflows/ci.yml)
 
-## What it downloads
+It authenticates with your existing Canvas **browser session**, so no API token
+is required. That matters when your institution signs in through SSO
+(SAML/Entra/Shibboleth) with interactive MFA, where token creation is disabled.
 
-For **every** enrolled course, preserving Canvas's original folder structure:
+> **Disclaimer:** this is an unofficial tool. It is not affiliated with
+> Instructure or any institution. Use it only for accounts and content you are
+> authorized to access, and respect your institution's acceptable-use policy
+> and the copyright of course materials.
 
-- **Files** — teacher-uploaded files (PDFs, docs, images, videos, zips)
-- **Pages** — course page bodies saved as `Pages/*.html`
-- **Syllabus** — saved as `Syllabus.txt`
+## Why this exists
 
-## Prerequisites
+Most Canvas archivers assume API-token auth. Many universities disable personal
+access tokens and force SSO with MFA instead. This tool drives a real Chromium
+window through your institution's login, harvests only the resulting Canvas
+session cookie, and uses that for both the API and file downloads.
+
+## Features
+
+- **Session-cookie auth** through a real browser, with interactive SSO + MFA.
+  Your password is never stored.
+- **Complete course archive** - files, pages (`Pages/*.html`), and
+  `Syllabus.txt`, keeping Canvas's folder hierarchy.
+- **Live TUI dashboard** (`tui`) with a course-progress bar, running totals,
+  throughput, and a failure tail. Falls back to plain lines when piped.
+- **Parallel downloads** with `Retry-After`-aware 429 backoff, per-request
+  timeouts, and atomic `.part` writes.
+- **Honest reporting** - auth-gated links, skipped images, and unavailable
+  pages are counted as skips, not silently dropped or called successes.
+- **Single-course mode** for testing before a full archive.
+- **Cross-platform** Python package (Linux, macOS, Windows).
+
+## Requirements
+
+- Python **3.9+**
+- The Playwright Chromium browser (installed separately, see below)
+- A display for the interactive login. On a headless Linux box, use
+  [Xvfb](https://www.x.org/releases/X11R7.7/doc/man/man1/Xvfb.1.xhtml); macOS
+  and Windows desktops already have one.
+
+## Install
 
 ```bash
-# Python 3.8+ (Arch ships one). Create a venv:
+git clone https://github.com/LSUon/CanvasDownload.git
+cd CanvasDownload
+
 python3 -m venv .venv
-. .venv/bin/activate
+. .venv/bin/activate          # Windows: .venv\Scripts\activate
 
-# Install Python dependencies
-pip install -r requirements.txt
-
-# Install the Chromium binary used for the interactive SSO/MFA login
+pip install .                  # or `pip install -e ".[dev]"` for development
 playwright install chromium
 ```
 
-> If you ever run the login on a truly headless server (no display), install
-> Xvfb (`sudo pacman -S xorg-server-xvfb`) so the browser window has a display
-> to render on.
+This installs the `canvas-downloader` command. You can also run the checkout
+directly as `python downloader.py` or `python -m canvas_downloader`; both are
+equivalent.
 
 ## Configure
-
-Copy the example and edit it:
 
 ```bash
 cp config.json.example config.json
 ```
 
-`config.json`:
+Edit `config.json`:
 
 ```json
 {
@@ -63,54 +89,59 @@ cp config.json.example config.json
 }
 ```
 
-`config.json` is git-ignored: it contains your host and username and should
-never be committed.
+`config.json` is git-ignored. It contains your host and username, so never
+commit it. A bare host (`canvas.example.edu`) is accepted; `https://` is added
+automatically.
 
 | Field | Meaning |
 |-------|---------|
-| `canvas_host` | Your Canvas base URL (a bare host is accepted and gets `https://`) |
+| `canvas_host` | Your Canvas base URL |
 | `username` | Your SSO username (stored with the cookie for reference) |
-| `output_dir` | Where the archive is written (~ is expanded) |
-| `download_files/pages/syllabus` | Toggle each content type |
-| `skip_images` | Skip image files (diagrams, screenshots) instead of archiving them |
-| `concurrency` | Parallel download workers (capped at 15) |
-| `browser_headless` | `false` = show a browser window for SSO/MFA; `true` = fully headless (needs a display / Xvfb) |
-| `login_timeout` | Seconds to wait for the user to finish SSO + MFA (default 600) |
+| `output_dir` | Where the archive is written (`~` is expanded) |
+| `download_files` / `download_pages` / `download_syllabus` | Toggle each content type |
+| `skip_images` | Skip image files instead of archiving them |
+| `concurrency` | Parallel download workers (clamped to 1-15) |
+| `browser_headless` | `false` shows the login window; `true` runs headless (needs a display on Linux) |
+| `login_timeout` | Seconds to wait for you to finish SSO + MFA (default 600) |
 | `connect_timeout` / `read_timeout` | Per-request connect/read timeouts in seconds |
 | `max_backoff` | Upper bound on 429 retry delays in seconds |
 
 ## Usage
 
 ```bash
-python downloader.py login      # open a browser, log in via SSO + MFA, save cookies
-python downloader.py verify     # check the saved session is still valid
-python downloader.py list       # list your enrolled courses
-python downloader.py course <course_id>   # archive a single course by ID (useful for testing)
-python downloader.py download   # archive everything (plain line output)
-python downloader.py download -v  # ...also show per-file skip/failure detail
-python downloader.py tui        # archive everything with a live progress dashboard
-python downloader.py tui -v     # ...also show per-file skip/failure detail
-python downloader.py logout     # clear stored credentials
+canvas-downloader login                  # open a browser, sign in via SSO + MFA
+canvas-downloader verify                 # check the saved session is still valid
+canvas-downloader list                   # list enrolled courses
+canvas-downloader course <course_id>     # archive one course (great for testing)
+canvas-downloader download               # archive everything, plain line output
+canvas-downloader download --verbose     # ...plus per-file skip/failure detail
+canvas-downloader tui                    # archive everything with the live dashboard
+canvas-downloader logout                 # clear stored credentials
 ```
+
+If you prefer not to install the package, substitute
+`python downloader.py` for `canvas-downloader`.
+
+**Exit codes:** `0` success, `1` completed with failures (the archive may be
+incomplete), `2` configuration error, `130` interrupted with Ctrl-C.
 
 ### TUI mode
 
 `tui` keeps a dashboard pinned in place instead of scrolling a line per file:
 
-- a course-progress bar with elapsed time (the only honest denominator known up
-  front is the number of courses — per-course progress is shown as a spinner
-  plus live file/page/skip/fail counts rather than a fake percentage),
+- a course-progress bar with elapsed time (completed courses are the only
+  denominator known up front; per-course progress is a spinner plus live
+  file/page/skip/fail counts rather than a fake percentage),
 - running totals and throughput,
 - the most recently updated course,
-- a rolling tail of the latest failures, with a bounded failure list printed
-  once at the end (rerun with `--verbose` for per-file detail).
+- a rolling failure tail, plus a bounded failure list at the end
+  (`--verbose` adds per-file notes).
 
-When stdout is not a TTY (piped to a file or CI), `tui` automatically switches
-to plain, ANSI-free line output. Colors are disabled on `TERM=dumb` or when
-`NO_COLOR` is set. Ctrl-C stops the run, leaves already-downloaded files intact,
-and prints a partial summary.
+When stdout is not a TTY, `tui` switches to plain, ANSI-free lines. Colors are
+disabled with `NO_COLOR` or `TERM=dumb`. Ctrl-C stops cleanly, keeps completed
+files, and prints a partial summary.
 
-Example archive layout:
+## Archive layout
 
 ```
 canvas-archive/
@@ -118,45 +149,79 @@ canvas-archive/
 │   ├── Syllabus.txt
 │   ├── Pages/
 │   │   ├── lecture-1.html
-│   └── files/
+│   │   └── grading.html
+│   └── week1/
 │       ├── syllabus.pdf
-│       └── problem-sets/
-│           └── ps1.pdf
+│       └── notes/
+│           └── notes.zip
 └── ...
 ```
 
+File and folder names are sanitized and length-capped so untrusted Canvas
+content cannot escape the output directory or break the filesystem.
+
 ## How it works
 
-1. **Auth** (`auth.py`): a Playwright Chromium context drives the IdP login, the
-   user completes SSO + MFA in the window, and the Canvas session cookie
-   (`canvas_session` on hosted Canvas, `_normandy_session` on many self-hosted
-   instances) is harvested, verified against `/api/v1/users/self`, and persisted
-   to `~/.config/canvas-downloader/credentials.json` (file mode `0600`). The SSO
-   password is never stored.
-2. **Client** (`client.py`): a `canvasapi` `Requester` subclass disables the
-   bearer-token header and injects the cookies, so data calls authenticate like
-   a browser on custom and hosted Canvas hosts alike.
-3. **Engine** (`courses.py`): parallel downloads with 429 backoff, atomic
-   `.part` → `os.replace` writes, per-request timeouts, and honest skips for
-   files you may not be permitted to read. Files come from the course files
-   index first; when that endpoint is blocked for student accounts it falls
-   back to walking module pages and following the embedded file links.
+1. **Auth** (`canvas_downloader/auth.py`): a Playwright Chromium context opens
+   your Canvas host, you complete SSO + MFA in the window, and the Canvas
+   session cookie (`canvas_session`, or `_normandy_session` on many self-hosted
+   instances) is harvested, verified against `/api/v1/users/self`, and stored
+   at `~/.config/canvas-downloader/credentials.json` with mode `0600`.
+2. **Client** (`canvas_downloader/client.py`): a `canvasapi` `Requester`
+   subclass disables the bearer-token header and injects the cookies, so API
+   calls authenticate like a browser on hosted and custom domains alike.
+3. **Engine** (`canvas_downloader/courses.py`): parallel downloads with 429
+   backoff, atomic `.part` to `os.replace` writes, per-request timeouts, and
+   honest skips for content you may not be permitted to read. Files come from
+   the course files index first; when that endpoint is blocked for student
+   accounts it walks module pages and module file items instead.
 
-## Security
+## Security and privacy
 
 - Only Canvas **session cookies** are stored, never your SSO password.
-- Cookies are scoped to the exact host in `canvas_host` and only sent there;
-  identity-provider and third-party cookies are not harvested.
-- Stored credentials are bound to that host: changing `canvas_host` requires a
-  fresh `login` rather than silently sending the old cookie to a new host.
-- The credential file is created with restrictive permissions (`0600`), and
-  the persistent browser profile that holds SSO session material is kept
-  private (`0700`).
-- `config.json` is git-ignored so your Canvas host/username is not committed.
+- Cookies are scoped to the exact host in `canvas_host`; identity-provider and
+  third-party cookies are not harvested or sent.
+- Stored credentials are bound to that host, so changing `canvas_host`
+  requires a fresh `login` instead of sending the old cookie elsewhere.
+- The credential file is `0600` and the persistent browser profile (which can
+  hold SSO session material) is kept `0700`.
+- `config.json`, the browser profile, and credentials are all git-ignored.
+- If a machine is lost or shared, run `canvas-downloader logout` and end the
+  Canvas session from your account settings.
 
-## Notes / limitations
+Found a security issue? Please read [SECURITY.md](SECURITY.md) instead of
+opening a public issue.
 
-- Session cookies expire; run `python downloader.py login` again when `verify`
-  reports an invalid session.
-- Very large courses will take a while; increase `concurrency` carefully —
-  Canvas throttles aggressively.
+## Limitations and acceptable use
+
+- Session cookies expire. When `verify` reports an invalid session, run
+  `login` again.
+- Canvas throttles aggressively. Raise `concurrency` slowly, and expect very
+  large courses to take a while.
+- Some courses expose files only through pages or external links; those are
+  skipped and reported rather than guessed at.
+- Downloading course material does not change its copyright or your
+  institution's rules. Keep archives private unless you have permission to
+  share them.
+
+## Development
+
+```bash
+git clone https://github.com/LSUon/CanvasDownload.git
+cd CanvasDownload
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e ".[dev]"
+
+make test     # pytest
+make lint     # ruff
+make format   # ruff format
+make build    # sdist + wheel
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow. Changes are
+listed in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE) © 2026 Liam S
