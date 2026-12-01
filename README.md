@@ -4,7 +4,7 @@ Archive **all** of your Canvas courses from the command line: files, pages, and
 syllabi, with the original folder structure preserved.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 [![Tests](https://github.com/LSUon/Simple-Canvas-Archiver/actions/workflows/ci.yml/badge.svg)](https://github.com/LSUon/Simple-Canvas-Archiver/actions/workflows/ci.yml)
 
 It authenticates with your existing Canvas **browser session**, so no API token
@@ -40,7 +40,7 @@ session cookie, and uses that for both the API and file downloads.
 
 ## Requirements
 
-- Python **3.9+**
+- Python **3.10+**
 - The Playwright Chromium browser (installed separately, see below)
 - A display for the interactive login. On a headless Linux box, use
   [Xvfb](https://www.x.org/releases/X11R7.7/doc/man/man1/Xvfb.1.xhtml); macOS

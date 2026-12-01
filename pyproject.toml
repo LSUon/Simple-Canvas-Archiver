@@ -7,7 +7,7 @@ name = "canvas-downloader"
 dynamic = ["version"]
 description = "Archive all of your Canvas courses from the command line using your existing browser session."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -28,7 +28,6 @@ classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -39,7 +38,7 @@ classifiers = [
 ]
 dependencies = [
     "canvasapi>=3.6.0,<4",
-    "requests>=2.32.5",
+    "requests>=2.34.2",
     "playwright>=1.48.0",
 ]
 
@@ -72,7 +71,7 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 extend-exclude = [".venv", "build", "dist"]
 
 [tool.ruff.lint]
