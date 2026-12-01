@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -46,7 +46,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "build>=1.2",
-    "pytest>=8",
+    "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
 
@@ -54,10 +54,10 @@ dev = [
 canvas-downloader = "canvas_downloader.downloader:main"
 
 [project.urls]
-Homepage = "https://github.com/LSUon/CanvasDownload"
-Repository = "https://github.com/LSUon/CanvasDownload"
-Issues = "https://github.com/LSUon/CanvasDownload/issues"
-Changelog = "https://github.com/LSUon/CanvasDownload/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/LSUon/Simple-Canvas-Archiver"
+Repository = "https://github.com/LSUon/Simple-Canvas-Archiver"
+Issues = "https://github.com/LSUon/Simple-Canvas-Archiver/issues"
+Changelog = "https://github.com/LSUon/Simple-Canvas-Archiver/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["canvas_downloader"]

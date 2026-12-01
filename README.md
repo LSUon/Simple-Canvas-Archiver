@@ -5,7 +5,7 @@ syllabi, with the original folder structure preserved.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
-[![Tests](https://github.com/LSUon/CanvasDownload/actions/workflows/ci.yml/badge.svg)](https://github.com/LSUon/CanvasDownload/actions/workflows/ci.yml)
+[![Tests](https://github.com/LSUon/Simple-Canvas-Archiver/actions/workflows/ci.yml/badge.svg)](https://github.com/LSUon/Simple-Canvas-Archiver/actions/workflows/ci.yml)
 
 It authenticates with your existing Canvas **browser session**, so no API token
 is required. That matters when your institution signs in through SSO
@@ -49,8 +49,8 @@ session cookie, and uses that for both the API and file downloads.
 ## Install
 
 ```bash
-git clone https://github.com/LSUon/CanvasDownload.git
-cd CanvasDownload
+git clone https://github.com/LSUon/Simple-Canvas-Archiver.git
+cd Simple-Canvas-Archiver
 
 python3 -m venv .venv
 . .venv/bin/activate          # Windows: .venv\Scripts\activate
@@ -207,8 +207,8 @@ opening a public issue.
 ## Development
 
 ```bash
-git clone https://github.com/LSUon/CanvasDownload.git
-cd CanvasDownload
+git clone https://github.com/LSUon/Simple-Canvas-Archiver.git
+cd Simple-Canvas-Archiver
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -e ".[dev]"

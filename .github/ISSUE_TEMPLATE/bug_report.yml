@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for the report. Please **do not** include cookies, credentials,
         `config.json` contents, or private course material. For security issues,
-        follow [SECURITY.md](https://github.com/LSUon/CanvasDownload/blob/main/SECURITY.md) instead.
+        follow [SECURITY.md](https://github.com/LSUon/Simple-Canvas-Archiver/blob/main/SECURITY.md) instead.
   - type: textarea
     id: summary
     attributes:
