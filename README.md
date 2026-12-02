@@ -23,6 +23,10 @@ access tokens and force SSO with MFA instead. This tool drives a real Chromium
 window through your institution's login, harvests only the resulting Canvas
 session cookie, and uses that for both the API and file downloads.
 
+## GenAI Use Disclosure
+
+A local large language model was used extensively to assist the speedy creation of this project, specifically Ornith 1.5 35B. 
+
 ## Features
 
 - **Session-cookie auth** through a real browser, with interactive SSO + MFA.

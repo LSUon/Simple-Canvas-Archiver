@@ -1,0 +1,10 @@
+# Code owners for pull request reviews.
+
+# Review all pull requests by default
+*                     @LSUon
+
+# Package source
+canvas_downloader/    @LSUon
+
+# Test suite
+tests/                @LSUon

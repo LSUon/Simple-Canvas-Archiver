@@ -4,9 +4,9 @@
 
 If you have discovered a security vulnerability in `LSUon/Simple-Canvas-Archiver`, please report it privately. Do not file a public issue.
 
-**Primary channel (confidential GitHub issue):**
+**Primary channel (GitHub security advisory):**
 
-Open a [new confidential issue](https://github.com/LSUon/Simple-Canvas-Archiver/issues/new) on this repository. Confidential issues are visible only to project members. Include:
+Open a [new security advisory](https://github.com/LSUon/Simple-Canvas-Archiver/security/advisories/new) on this repository. Security advisories are visible only to project members. Include:
 
 - A description of the vulnerability.
 - The project version (commit SHA or release tag) where you observed it.
@@ -16,11 +16,11 @@ Open a [new confidential issue](https://github.com/LSUon/Simple-Canvas-Archiver/
 
 **Backup channel:**
 
-If for some reason a confidential issue cannot be created, email the maintainer (`@LSUon`) directly. The maintainer creates the confidential issue on your behalf and credits you as the reporter.
+If for some reason a security advisory cannot be created, email the maintainer (`@LSUon`) directly. The maintainer creates the security advisory on your behalf and credits you as the reporter.
 
 ## What to expect
 
-- **Acknowledgement: in 5 business days.** You receive a reply confirming receipt and a tracking handle (the confidential issue number).
+- **Acknowledgement: in 5 business days.** You receive a reply confirming receipt and a tracking handle (the security advisory number).
 - **Triage and assessment: in 10 business days.** The maintainer assesses impact and severity, asks any clarifying questions, and confirms the disclosure timeline.
 - **Fix and disclosure: in 90 days of acknowledgement.** A fix lands on `main`, a release tag is cut, and the issue is made public (or a CVE is filed, where applicable). Coordinated disclosure with you is the default; we do not publicly disclose before discussing timing.
 - If a fix requires longer than 90 days (architectural change, upstream dependency), we reach out before day 90 to discuss an extended timeline.
@@ -52,7 +52,7 @@ Out of scope:
 
 ## After fix
 
-- The confidential issue becomes public.
+- The security advisory becomes public.
 - The relevant CHANGELOG entry includes a `Changelog: security` trailer per the `changelog` standard.
 - If a CVE was assigned, it is referenced in the release notes.
 - The reporter is acknowledged by name or handle, as preferred.

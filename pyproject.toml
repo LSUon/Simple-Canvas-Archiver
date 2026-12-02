@@ -65,7 +65,7 @@ packages = ["canvas_downloader"]
 version = { attr = "canvas_downloader.__version__" }
 
 [tool.pytest.ini_options]
-testpaths = ["."]
+testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-ra"
 
